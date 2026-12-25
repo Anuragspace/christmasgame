@@ -1,0 +1,203 @@
+import {
+  CLUES,
+  ClueDef,
+  HOUSES,
+  HouseDef,
+  POND_POS,
+  buildCarCollider,
+  buildHouseCollider,
+  PARKED_CARS,
+  getHouseDoorPoint,
+} from './worldData';
+
+/**
+ * Deterministic Mulberry32 PRNG — guarantees reproducible routes per seed.
+ */
+export function createSeededRandom(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export interface GeneratedRoute {
+  seed: number;
+  santaHouse: HouseDef;
+  clues: ClueDef[];
+}
+
+/**
+ * Seed 0 returns the exact handcrafted default route.
+ * Any non-zero seed deterministically shuffles Santa's destination (excluding player home)
+ * and constructs a valid, unambiguous, collider-clear 6-clue chain.
+ */
+export function generateRoute(seed: number): GeneratedRoute {
+  if (seed === 0) {
+    return {
+      seed: 0,
+      santaHouse: HOUSES.find((h) => h.isSantaHouse)!,
+      clues: CLUES.map((c) => ({ ...c })),
+    };
+  }
+
+  const rand = createSeededRandom(seed);
+  const candidates = HOUSES.filter((h) => !h.isPlayerHome);
+  const pickHouse = (pool: HouseDef[]) => pool[Math.floor(rand() * pool.length)];
+
+  const santaHouse = pickHouse(candidates);
+  const remaining = candidates.filter((h) => h.id !== santaHouse.id);
+
+  // Shuffle remaining houses deterministically
+  for (let i = remaining.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    [remaining[i], remaining[j]] = [remaining[j], remaining[i]];
+  }
+
+  // Pick 3 unique intermediate house front doors + 3 fixed clear landmark spots
+  const hClues = remaining.slice(0, 3);
+  const d0 = getHouseDoorPoint(hClues[0]);
+  const d1 = getHouseDoorPoint(hClues[1]);
+  const d2 = getHouseDoorPoint(hClues[2]);
+
+  const clues: ClueDef[] = [
+    {
+      id: 'clue_1',
+      step: 1,
+      title: 'Entrance Tree Note',
+      locationLabel: 'South Gate · Starlight Way',
+      kind: 'tree',
+      x: 4.85,
+      z: 33.4,
+      y: 1.32,
+      shortHint: 'Head east on Maple Lane to your yellow car.',
+      ctaLabel: 'Find the Yellow Car',
+      text: 'Welcome outside! Head east on Maple Lane to the sunny yellow car.',
+    },
+    {
+      id: 'clue_2',
+      step: 2,
+      title: 'Yellow Car Ribbon',
+      locationLabel: 'Maple Lane · South Curb',
+      kind: 'car',
+      x: 13.4,
+      z: 29.05,
+      y: 0.95,
+      shortHint: `Visit #${hClues[0].number} ${hClues[0].name} on ${hClues[0].street}.`,
+      ctaLabel: `Go to #${hClues[0].number}`,
+      text: `Found it! Visit #${hClues[0].number} ${hClues[0].name} on the ${hClues[0].side} side of ${hClues[0].street}.`,
+      houseId: hClues[0].id,
+    },
+    {
+      id: 'clue_3',
+      step: 3,
+      title: 'Porch Note',
+      locationLabel: `#${hClues[0].number} ${hClues[0].street}`,
+      kind: 'door',
+      x: d0.x,
+      z: d0.z,
+      y: 1.55,
+      shortHint: `Check #${hClues[1].number} ${hClues[1].name} on ${hClues[1].street}.`,
+      ctaLabel: `Go to #${hClues[1].number}`,
+      text: `Next stop: #${hClues[1].number} ${hClues[1].name} on the ${hClues[1].side} side of ${hClues[1].street}.`,
+      houseId: hClues[0].id,
+    },
+    {
+      id: 'clue_4',
+      step: 4,
+      title: 'Doorway Card',
+      locationLabel: `#${hClues[1].number} ${hClues[1].street}`,
+      kind: 'door',
+      x: d1.x,
+      z: d1.z,
+      y: 1.55,
+      shortHint: 'Visit the Frozen Wishing Pond dock in the SW park.',
+      ctaLabel: 'Head to Wishing Pond',
+      text: 'Make a wish! Check the glowing dock edge at the Frozen Wishing Pond.',
+      houseId: hClues[1].id,
+    },
+    {
+      id: 'clue_5',
+      step: 5,
+      title: 'Pond Dock Tag',
+      locationLabel: 'Frozen Wishing Pond · SW Park',
+      kind: 'lawn',
+      x: -32.75,
+      z: 34.3,
+      y: 1.25,
+      shortHint: `Check #${hClues[2].number} ${hClues[2].name} on ${hClues[2].street}.`,
+      ctaLabel: `Go to #${hClues[2].number}`,
+      text: `Getting close! Head to #${hClues[2].number} ${hClues[2].name} on ${hClues[2].street}.`,
+    },
+    {
+      id: 'clue_6',
+      step: 6,
+      title: 'Final Ribbon Note',
+      locationLabel: `#${hClues[2].number} ${hClues[2].street}`,
+      kind: 'door',
+      x: d2.x,
+      z: d2.z,
+      y: 1.55,
+      shortHint: `Knock on #${santaHouse.number} ${santaHouse.name} (${santaHouse.side} side of ${santaHouse.street}).`,
+      ctaLabel: `Find #${santaHouse.number} Santa`,
+      text: `Final clue! Knock gently on #${santaHouse.number} ${santaHouse.name} on the ${santaHouse.side} side of ${santaHouse.street}.`,
+      houseId: hClues[2].id,
+    },
+  ];
+
+  return { seed, santaHouse, clues };
+}
+
+/**
+ * Pure validator usable from Node tests to verify any route is 100% solvable & collider-clear.
+ */
+export function validateRoute(route: GeneratedRoute): string[] {
+  const errors: string[] = [];
+  if (route.santaHouse.isPlayerHome) {
+    errors.push(`seed ${route.seed}: santaHouse cannot be player home`);
+  }
+  if (route.clues.length !== 6) {
+    errors.push(`seed ${route.seed}: expected 6 clues, got ${route.clues.length}`);
+  }
+
+  const seenCoords = new Set<string>();
+  const houseBoxes = HOUSES.map(buildHouseCollider);
+  const carBoxes = PARKED_CARS.map(buildCarCollider);
+
+  for (let i = 0; i < route.clues.length; i++) {
+    const c = route.clues[i];
+    if (c.step !== i + 1) errors.push(`seed ${route.seed}: clue ${c.id} has wrong step ${c.step}`);
+    if (c.houseId === route.santaHouse.id) {
+      errors.push(`seed ${route.seed}: clue ${c.id} points to Santa's house itself`);
+    }
+    const key = `${c.x.toFixed(1)},${c.z.toFixed(1)}`;
+    if (seenCoords.has(key)) errors.push(`seed ${route.seed}: duplicate clue coordinate ${key}`);
+    seenCoords.add(key);
+
+    // Check pond collider clearance (r = 6.05)
+    const dPond = Math.hypot(c.x - POND_POS.x, c.z - POND_POS.z);
+    if (dPond <= 6.05) {
+      errors.push(`seed ${route.seed}: ${c.id} is inside pond collider (${dPond.toFixed(2)}m)`);
+    }
+    // Check house body collider clearance
+    for (const box of houseBoxes) {
+      if (c.x > box.minX && c.x < box.maxX && c.z > box.minZ && c.z < box.maxZ) {
+        errors.push(`seed ${route.seed}: ${c.id} is inside house collider ${box.tag}`);
+      }
+    }
+    // Check car collider clearance
+    for (const box of carBoxes) {
+      if (c.x > box.minX && c.x < box.maxX && c.z > box.minZ && c.z < box.maxZ) {
+        errors.push(`seed ${route.seed}: ${c.id} is inside car collider ${box.tag}`);
+      }
+    }
+    // World bounds check
+    if (Math.abs(c.x) > 47.5 || Math.abs(c.z) > 47.5) {
+      errors.push(`seed ${route.seed}: ${c.id} is outside playable bounds`);
+    }
+  }
+  return errors;
+}

@@ -1621,63 +1621,148 @@ function buildCarolGazebo(
  */
 function buildWishingWellPark(
   scene: THREE.Scene,
+  tex: TextureBundle,
   colliders: ColliderBox[],
   circleColliders: CircleCollider[],
   twinkles: TwinkleEntry[]
-) {
+): { update: (time: number) => void } {
   const g = new THREE.Group();
   g.position.set(WELL_POS.x, 0, WELL_POS.z);
 
-  const timberMat = new THREE.MeshStandardMaterial({ color: '#6b4730', roughness: 0.86 });
+  const timberMat = new THREE.MeshStandardMaterial({ color: '#6b4730', roughness: 0.85 });
   const ironMat = new THREE.MeshStandardMaterial({ color: '#222634', metalness: 0.72, roughness: 0.42 });
-  const stoneMat = new THREE.MeshStandardMaterial({ color: '#6b7380', roughness: 0.9 });
-  const cobbleMat = new THREE.MeshStandardMaterial({
-    color: '#7a8296',
-    roughness: 0.86,
+  const stoneMat = new THREE.MeshStandardMaterial({
+    color: '#767f90',
+    map: tex.stoneAlbedo,
+    bumpMap: tex.stoneBump,
+    bumpScale: 0.06,
+    roughness: 0.88,
   });
+  const cobbleMat = new THREE.MeshStandardMaterial({
+    map: tex.cobbleAlbedo,
+    bumpMap: tex.cobbleBump,
+    bumpScale: 0.05,
+    roughness: 0.8,
+  });
+  const shrubMat = new THREE.MeshStandardMaterial({ color: '#21543d', roughness: 0.88 });
+  const bollardGlow = new THREE.MeshStandardMaterial({ color: '#ffe4a8', emissive: '#ffbc62', emissiveIntensity: 1.8 });
 
-  // Landscaped polygonal cobblestone courtyard plaza + continuous low stone/timber border!
-  const courtyard = new THREE.Mesh(new THREE.CylinderGeometry(5.2, 5.4, 0.08, 16), cobbleMat);
-  courtyard.position.y = 0.04;
+  // Landscaped polygonal cobblestone courtyard plaza (matches Central Plaza!) + timber edging ring
+  const courtyard = new THREE.Mesh(new THREE.CylinderGeometry(5.6, 5.85, 0.09, 24), cobbleMat);
+  courtyard.position.y = 0.045;
   courtyard.receiveShadow = true;
   g.add(courtyard);
 
-  const borderRing = new THREE.Mesh(new THREE.TorusGeometry(5.2, 0.16, 8, 32), timberMat);
+  const borderRing = new THREE.Mesh(new THREE.TorusGeometry(5.62, 0.16, 8, 36), timberMat);
   borderRing.rotation.x = Math.PI / 2;
   borderRing.position.y = 0.12;
   g.add(borderRing);
 
-  // Layered shrubs, seasonal yellow/purple/pink flowers & warm garden bollard lights!
-  const flowerCols = ['#f06aab', '#ff9b42', '#f2cf68', '#a878e6'];
-  for (let i = 0; i < 18; i++) {
-    const a = (i / 18) * Math.PI * 2;
-    // Leave wide front entrance path facing West toward Lantern Road!
-    if (Math.cos(a) < -0.78 && Math.abs(Math.sin(a)) < 0.42) continue;
-    const fx = Math.cos(a) * 4.8;
-    const fz = Math.sin(a) * 4.8;
-    const shrub = new THREE.Mesh(
-      new THREE.IcosahedronGeometry(0.32, 0),
-      new THREE.MeshStandardMaterial({ color: '#225840', roughness: 0.86 })
-    );
-    shrub.scale.set(1.2, 0.72, 1.2);
-    shrub.position.set(fx, 0.2, fz);
-    g.add(shrub);
-    const bloom = new THREE.Mesh(
-      new THREE.SphereGeometry(0.11, 6, 6),
-      new THREE.MeshStandardMaterial({
-        color: flowerCols[i % flowerCols.length],
-        emissive: flowerCols[i % flowerCols.length],
-        emissiveIntensity: 0.25,
-      })
-    );
-    bloom.position.set(fx, 0.42, fz);
-    g.add(bloom);
+  // Paved stone entrance walkway connecting west flush to Lantern Road sidewalk!
+  const walkPath = new THREE.Mesh(new THREE.BoxGeometry(7.8, 0.06, 2.8), cobbleMat);
+  walkPath.position.set(-9.1, 0.03, 0);
+  walkPath.receiveShadow = true;
+  g.add(walkPath);
+
+  // Arched wooden garden entrance gate on the West side facing Lantern Road
+  for (const gz of [-1.75, 1.75]) {
+    const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.28, 2.75, 0.28), timberMat);
+    pillar.position.set(-5.6, 1.375, gz);
+    pillar.castShadow = true;
+    g.add(pillar);
+    const capLamp = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 8), bollardGlow);
+    capLamp.position.set(-5.6, 2.88, gz);
+    g.add(capLamp);
   }
-  // 4 warm low-height garden bollard lights around the courtyard edge
-  const bollardGlow = new THREE.MeshStandardMaterial({ color: '#ffe4a8', emissive: '#ffbc62', emissiveIntensity: 1.9 });
+  const gateBeam = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.24, 4.0), timberMat);
+  gateBeam.position.set(-5.6, 2.66, 0);
+  g.add(gateBeam);
+
+  // Continuous low wooden post-and-rail park barricade (r = 7.4m, open at West entrance gate!)
+  const fenceSegs = 22;
+  const fR = 7.45;
+  for (let i = 0; i < fenceSegs; i++) {
+    const a1 = (i / fenceSegs) * Math.PI * 2;
+    const a2 = ((i + 1) / fenceSegs) * Math.PI * 2;
+    const am = (a1 + a2) / 2;
+    // Leave clean wide entrance gate opening facing West (-X)
+    if (Math.cos(am) < -0.8 && Math.abs(Math.sin(am)) < 0.36) continue;
+    const x1 = Math.cos(a1) * fR;
+    const z1 = Math.sin(a1) * fR;
+    const x2 = Math.cos(a2) * fR;
+    const z2 = Math.sin(a2) * fR;
+    const len = Math.hypot(x2 - x1, z2 - z1);
+    const rot = Math.atan2(x2 - x1, z2 - z1);
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.88, 0.14), timberMat);
+    post.position.set(x1, 0.44, z1);
+    g.add(post);
+    const topRail = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.08, len + 0.04), timberMat);
+    topRail.position.set((x1 + x2) / 2, 0.74, (z1 + z2) / 2);
+    topRail.rotation.y = rot;
+    g.add(topRail);
+    const midRail = topRail.clone();
+    midRail.position.y = 0.4;
+    g.add(midRail);
+    circleColliders.push({
+      x: WELL_POS.x + Math.cos(am) * fR,
+      z: WELL_POS.z + Math.sin(am) * fR,
+      radius: 0.55,
+      tag: 'well_fence',
+    });
+  }
+
+  // Batched layered garden planting beds (shared geometry & materials via InstancedMesh!)
+  const flowerCols = ['#f06aab', '#f2cf68', '#a674e6', '#ff9b42'];
+  const shrubGeo = new THREE.IcosahedronGeometry(0.32, 0);
+  const bloomGeo = new THREE.SphereGeometry(0.11, 6, 6);
+  const shrubMats: THREE.Matrix4[] = [];
+  const bloomBuckets: THREE.Matrix4[][] = [[], [], [], []];
+  const dm = new THREE.Object3D();
+  for (let i = 0; i < 20; i++) {
+    const a = (i / 20) * Math.PI * 2;
+    if (Math.cos(a) < -0.78 && Math.abs(Math.sin(a)) < 0.4) continue;
+    const fx = Math.cos(a) * 5.25;
+    const fz = Math.sin(a) * 5.25;
+    dm.position.set(fx, 0.2, fz);
+    dm.rotation.set(0, a, 0);
+    dm.scale.set(1.28, 0.74, 1.28);
+    dm.updateMatrix();
+    shrubMats.push(dm.matrix.clone());
+
+    dm.position.set(fx + Math.cos(a) * 0.08, 0.42, fz + Math.sin(a) * 0.08);
+    dm.scale.set(1, 1, 1);
+    dm.updateMatrix();
+    bloomBuckets[i % 4].push(dm.matrix.clone());
+
+    // Extra back-row lush shrub cluster between inner ring & outer fence
+    if (i % 2 === 0) {
+      dm.position.set(Math.cos(a) * 6.5, 0.24, Math.sin(a) * 6.5);
+      dm.scale.set(1.55, 0.9, 1.55);
+      dm.updateMatrix();
+      shrubMats.push(dm.matrix.clone());
+    }
+  }
+  const sInst = new THREE.InstancedMesh(shrubGeo, shrubMat, shrubMats.length);
+  shrubMats.forEach((m, i) => sInst.setMatrixAt(i, m));
+  sInst.instanceMatrix.needsUpdate = true;
+  g.add(sInst);
+  bloomBuckets.forEach((arr, bi) => {
+    if (arr.length === 0) return;
+    const fm = new THREE.MeshStandardMaterial({
+      color: flowerCols[bi],
+      emissive: flowerCols[bi],
+      emissiveIntensity: 0.22,
+    });
+    const fInst = new THREE.InstancedMesh(bloomGeo, fm, arr.length);
+    arr.forEach((m, i) => fInst.setMatrixAt(i, m));
+    fInst.instanceMatrix.needsUpdate = true;
+    g.add(fInst);
+  });
+
+  // 4 warm low-height garden bollard lights around the courtyard edge (shared materials)
   for (const a of [0.55, 2.2, 3.85, 5.4]) {
-    const bx = Math.cos(a) * 4.25;
-    const bz = Math.sin(a) * 4.25;
+    const bx = Math.cos(a) * 4.5;
+    const bz = Math.sin(a) * 4.5;
     const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.075, 0.62, 8), ironMat);
     post.position.set(bx, 0.35, bz);
     g.add(post);
@@ -1689,124 +1774,158 @@ function buildWishingWellPark(
     g.add(cap);
   }
 
-  // ---- Detailed Traditional Stone Town Well with Windlass, Rope, Crank & Bucket! ----
-  const base = new THREE.Mesh(new THREE.CylinderGeometry(1.18, 1.28, 0.92, 16), stoneMat);
-  base.position.y = 0.5;
-  base.castShadow = true;
-  g.add(base);
-  // Thick overhanging stone rim ring + dark deep interior opening
-  const rim = new THREE.Mesh(new THREE.TorusGeometry(1.15, 0.18, 10, 20), stoneMat);
+  // ---- TRUE HOLLOW 3D Stone Town Well (ZERO coplanar Z-fighting glittering!) ----
+  const outerWellShape = new THREE.Shape();
+  outerWellShape.absarc(0, 0, 1.24, 0, Math.PI * 2, false);
+  const innerWellHole = new THREE.Path();
+  innerWellHole.absarc(0, 0, 0.92, 0, Math.PI * 2, true);
+  outerWellShape.holes.push(innerWellHole);
+  const wellWallGeo = new THREE.ExtrudeGeometry(outerWellShape, {
+    depth: 0.94,
+    bevelEnabled: true,
+    bevelThickness: 0.04,
+    bevelSize: 0.03,
+    bevelSegments: 2,
+    curveSegments: 20,
+  });
+  wellWallGeo.rotateX(-Math.PI / 2);
+  const wellWall = new THREE.Mesh(wellWallGeo, stoneMat);
+  wellWall.position.y = 0.09;
+  wellWall.castShadow = true;
+  wellWall.receiveShadow = true;
+  g.add(wellWall);
+
+  // Thick overhanging stone rim ring cleanly above wall top (y = 1.07)
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(1.12, 0.15, 10, 24), stoneMat);
   rim.rotation.x = Math.PI / 2;
-  rim.position.y = 0.98;
+  rim.position.y = 1.08;
   g.add(rim);
-  const shaft = new THREE.Mesh(
-    new THREE.CircleGeometry(0.96, 16),
-    new THREE.MeshBasicMaterial({ color: '#090e18' })
+
+  // Deep recessed calm dark water pool cleanly BELOW the rim at y = 0.35 (ZERO z-fighting!)
+  const wellWater = new THREE.Mesh(
+    new THREE.CircleGeometry(0.91, 20),
+    new THREE.MeshBasicMaterial({ color: '#0c1c30' })
   );
-  shaft.rotation.x = -Math.PI / 2;
-  shaft.position.y = 0.96;
-  g.add(shaft);
+  wellWater.rotation.x = -Math.PI / 2;
+  wellWater.position.y = 0.35;
+  g.add(wellWater);
 
   // Two vertical wooden support pillars + horizontal crossbeam
-  for (const sx of [-1.05, 1.05]) {
+  for (const sx of [-1.1, 1.1]) {
     const p = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.78, 0.16), timberMat);
-    p.position.set(sx, 1.84, 0);
+    p.position.set(sx, 1.88, 0);
     p.castShadow = true;
     g.add(p);
   }
-  const cross = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.16, 0.18), timberMat);
-  cross.position.set(0, 2.7, 0);
+  const cross = new THREE.Mesh(new THREE.BoxGeometry(2.42, 0.16, 0.18), timberMat);
+  cross.position.set(0, 2.75, 0);
   g.add(cross);
 
-  // Rotating wooden windlass drum + iron crank handle + rope + hanging bucket!
-  const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 1.85, 10), timberMat);
+  // Animated wooden windlass drum + iron crank + hanging rope + wooden bucket
+  const windlassPivot = new THREE.Group();
+  windlassPivot.position.set(0, 1.74, 0);
+  const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 1.92, 10), timberMat);
   drum.rotation.z = Math.PI / 2;
-  drum.position.set(0, 1.72, 0);
-  g.add(drum);
-  const crank = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.42, 0.06), ironMat);
-  crank.position.set(1.18, 1.56, 0.12);
-  g.add(crank);
+  windlassPivot.add(drum);
+  const crankArm = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.38, 0.06), ironMat);
+  crankArm.position.set(1.18, -0.14, 0.1);
+  windlassPivot.add(crankArm);
+  g.add(windlassPivot);
+
   const rope = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.025, 0.025, 0.72, 6),
+    new THREE.CylinderGeometry(0.025, 0.025, 0.68, 6),
     new THREE.MeshStandardMaterial({ color: '#c4ab7e', roughness: 0.92 })
   );
-  rope.position.set(0, 1.36, 0);
+  rope.position.set(0, 1.38, 0);
   g.add(rope);
   const bucket = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.16, 0.34, 10), timberMat);
-  bucket.position.set(0, 1.08, 0);
+  bucket.position.set(0, 1.12, 0);
   g.add(bucket);
 
-  // Pitched shingle roof + snow cap + hanging glowing lantern!
+  // Pitched shingle roof + snow cap + hanging warm lantern
   const roof = new THREE.Mesh(
-    new THREE.ConeGeometry(1.78, 1.05, 4),
+    new THREE.ConeGeometry(1.86, 1.08, 4),
     new THREE.MeshStandardMaterial({ color: '#39414f', roughness: 0.85 })
   );
   roof.rotation.y = Math.PI / 4;
-  roof.position.y = 3.16;
+  roof.position.y = 3.22;
   roof.castShadow = true;
   g.add(roof);
   const roofSnow = new THREE.Mesh(
-    new THREE.ConeGeometry(1.5, 0.55, 4),
+    new THREE.ConeGeometry(1.56, 0.56, 4),
     new THREE.MeshStandardMaterial({ color: '#d0dceb', roughness: 0.94 })
   );
   roofSnow.rotation.y = Math.PI / 4;
-  roofSnow.position.y = 3.45;
+  roofSnow.position.y = 3.36;
   g.add(roofSnow);
 
-  const lantern = new THREE.Mesh(
-    new THREE.SphereGeometry(0.14, 8, 8),
-    new THREE.MeshStandardMaterial({ color: '#ffe4a8', emissive: '#ffbc62', emissiveIntensity: 2.0 })
-  );
-  lantern.position.set(0, 2.52, 0.25);
+  const lantern = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 8), bollardGlow);
+  lantern.position.set(0, 2.55, 0.25);
   g.add(lantern);
 
-  // Wooden seating bench + waste bin + wishing-well snowman (secret key sits beside him!)
-  const bench = new THREE.Group();
-  bench.position.set(2.85, 0.08, 1.85);
-  bench.rotation.y = -Math.PI * 0.65;
-  const seat = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.1, 0.5), timberMat);
-  seat.position.y = 0.44;
-  bench.add(seat);
-  const back = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.44, 0.08), timberMat);
-  back.position.set(0, 0.76, -0.2);
-  bench.add(back);
-  for (const sx of [-0.65, 0.65]) {
-    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.44, 0.44), ironMat);
-    leg.position.set(sx, 0.22, 0);
-    bench.add(leg);
+  // Two wooden seating benches facing the well + waste bin + spare wooden bucket!
+  for (const [bx, bz, ry] of [
+    [2.95, 1.9, -Math.PI * 0.68],
+    [2.7, -2.15, -Math.PI * 0.3],
+  ] as Array<[number, number, number]>) {
+    const bench = new THREE.Group();
+    bench.position.set(bx, 0.09, bz);
+    bench.rotation.y = ry;
+    const seat = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.1, 0.5), timberMat);
+    seat.position.y = 0.44;
+    bench.add(seat);
+    const back = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.44, 0.08), timberMat);
+    back.position.set(0, 0.76, -0.2);
+    bench.add(back);
+    for (const sx of [-0.65, 0.65]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.44, 0.44), ironMat);
+      leg.position.set(sx, 0.22, 0);
+      bench.add(leg);
+    }
+    g.add(bench);
+    circleColliders.push({ x: WELL_POS.x + bx, z: WELL_POS.z + bz, radius: 0.95, tag: 'well_bench' });
   }
-  g.add(bench);
   const wellBin = makeWasteBin();
-  wellBin.position.set(-2.5, 0.08, -2.6);
+  wellBin.position.set(-2.7, 0.09, -2.9);
   g.add(wellBin);
+  const spareBucket = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.16, 0.34, 10), timberMat);
+  spareBucket.position.set(1.52, 0.26, 0.85);
+  g.add(spareBucket);
 
   const sm = makeSnowman(0.9, '#c83b3f');
-  sm.position.set(-2.9, 0.08, 1.4);
+  sm.position.set(-2.9, 0.09, 1.4);
   g.add(sm);
   circleColliders.push({ x: WELL_POS.x - 2.9, z: WELL_POS.z + 1.4, radius: 0.65, tag: 'well_snowman' });
 
   const tree = makePineTree(0.95, true, twinkles, 9.2);
-  tree.position.set(2.4, 0.08, -2.1);
+  tree.position.set(5.4, 0.0, -5.2);
   g.add(tree);
-  circleColliders.push({ x: WELL_POS.x + 2.4, z: WELL_POS.z - 2.1, radius: 0.85, tag: 'well_tree' });
+  circleColliders.push({ x: WELL_POS.x + 5.4, z: WELL_POS.z - 5.2, radius: 0.85, tag: 'well_tree' });
 
-  const l = new THREE.PointLight('#ffd08a', 2.0, 16, 1.45);
+  const l = new THREE.PointLight('#ffd08a', 2.2, 17, 1.45);
   l.position.set(0, 2.5, 0.3);
   g.add(l);
 
   scene.add(g);
   addBoxCollider(colliders, WELL_POS.x, WELL_POS.z, 1.32, 1.32, 'wishing_well');
+
+  return {
+    update: (time: number) => {
+      // Gentle idle windlass sway
+      windlassPivot.rotation.x = Math.sin(time * 0.6) * 0.15;
+    },
+  };
 }
 
-/** Secret gleaming brass Car Key waiting beside the Wishing Well Snowman! */
+/** Secret gleaming brass Car Key (ZERO PointLight so hiding it on pickup never triggers a WebGL shader recompile stall!) */
 function makeCarKeyProp(): THREE.Group {
   const g = new THREE.Group();
-  g.position.set(CAR_KEY_POS.x, 0.62, CAR_KEY_POS.z);
+  g.position.set(CAR_KEY_POS.x, 0.66, CAR_KEY_POS.z);
 
   const goldMat = new THREE.MeshStandardMaterial({
     color: '#ffe078',
     emissive: '#ffb838',
-    emissiveIntensity: 1.55,
+    emissiveIntensity: 1.9,
     metalness: 0.85,
     roughness: 0.2,
   });
@@ -1824,15 +1943,12 @@ function makeCarKeyProp(): THREE.Group {
   g.add(tooth2);
 
   const sparkleRing = new THREE.Mesh(
-    new THREE.TorusGeometry(0.38, 0.018, 6, 22),
-    new THREE.MeshBasicMaterial({ color: '#ffd97a', transparent: true, opacity: 0.72 })
+    new THREE.TorusGeometry(0.42, 0.022, 6, 22),
+    new THREE.MeshBasicMaterial({ color: '#ffd97a', transparent: true, opacity: 0.78 })
   );
   sparkleRing.rotation.x = Math.PI / 2;
-  sparkleRing.position.y = -0.3;
+  sparkleRing.position.y = -0.32;
   g.add(sparkleRing);
-
-  const keyLight = new THREE.PointLight('#ffd278', 1.2, 6, 1.8);
-  g.add(keyLight);
 
   return g;
 }
@@ -2444,7 +2560,7 @@ export function buildExteriorWorld(tex: TextureBundle): ExteriorWorld {
   // ---- Corner Scenic Parks ----
   const pondIceMat = buildFrozenPond(scene, circleColliders, twinkles);
   buildCarolGazebo(scene, colliders, circleColliders, twinkles);
-  buildWishingWellPark(scene, colliders, circleColliders, twinkles);
+  const wellPark = buildWishingWellPark(scene, tex, colliders, circleColliders, twinkles);
 
   // Secret brass Car Key beside Wishing Well snowman (self-discovery!)
   const carKeyProp = makeCarKeyProp();
@@ -2655,9 +2771,10 @@ export function buildExteriorWorld(tex: TextureBundle): ExteriorWorld {
     update: (time: number, dt = 0.016, playerPos?: THREE.Vector3, onAmbientGreet?: (msg: string) => void) => {
       pondIceMat.uniforms.uTime.value = time;
       cityExpansion.update(time);
+      wellPark.update(time);
       if (carKeyProp.visible) {
         carKeyProp.rotation.y = time * 1.9;
-        carKeyProp.position.y = 0.62 + Math.sin(time * 2.8) * 0.09;
+        carKeyProp.position.y = 0.66 + Math.sin(time * 2.8) * 0.09;
       }
       for (const tw of twinkles) {
         const wave = 0.68 + 0.32 * Math.sin(time * tw.speed + tw.phase);

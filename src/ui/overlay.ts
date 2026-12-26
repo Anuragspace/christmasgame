@@ -1,14 +1,21 @@
 import {
+  BRIDGE_XS,
   CLUES,
   ClueDef,
   GAZEBO_POS,
   GenderChoice,
   HOUSES,
+  MALL_POS,
   MORNING_NOTE,
   PARKED_CARS,
   POND_POS,
+  RIVER_HALF_W,
+  RIVER_Z,
+  ROAD_WIDTH,
   SANTA_LETTER,
+  SIDEWALK_WIDTH,
   STREETS,
+  WELL_POS,
 } from '../world/worldData';
 
 function escapeHtml(text: string): string {
@@ -31,6 +38,7 @@ export interface OverlayCallbacks {
   onInteractClick: () => void;
   onBikeClick: () => void;
   onToggleMute: () => boolean;
+  onCycleQuality: () => string;
   onSantaChuckle: () => void;
   onContinueExploring: () => void;
   onRestart: () => void;
@@ -211,6 +219,7 @@ export class GameOverlay {
       <div class="hud-top-right">
         <button type="button" class="icon-btn" id="btn-journal">Journal (J)</button>
         <button type="button" class="icon-btn" id="btn-map">Map (M)</button>
+        <button type="button" class="icon-btn" id="btn-quality">High</button>
         <button type="button" class="icon-btn" id="btn-mute">Sound On</button>
       </div>
       <button type="button" class="interact-prompt" id="interact-prompt">
@@ -258,6 +267,10 @@ export class GameOverlay {
 
     el.querySelector('#btn-journal')!.addEventListener('click', () => this.toggleJournal());
     el.querySelector('#btn-map')!.addEventListener('click', () => this.toggleMap());
+    const qualityBtn = el.querySelector<HTMLButtonElement>('#btn-quality')!;
+    qualityBtn.addEventListener('click', () => {
+      qualityBtn.textContent = this.cb.onCycleQuality();
+    });
     const muteBtn = el.querySelector<HTMLButtonElement>('#btn-mute')!;
     muteBtn.addEventListener('click', () => {
       const muted = this.cb.onToggleMute();
@@ -299,6 +312,11 @@ export class GameOverlay {
     this.muteBtn.textContent = muted ? 'Muted' : 'Sound On';
   }
 
+  public setQualityLabel(label: string) {
+    const btn = this.hudEl.querySelector<HTMLButtonElement>('#btn-quality');
+    if (btn) btn.textContent = label;
+  }
+
   public async transition(midAction: () => void) {
     this.curtain.classList.add('active');
     await new Promise((r) => window.setTimeout(r, 640));
@@ -334,6 +352,15 @@ export class GameOverlay {
     this.controlsHintEl.innerHTML = riding
       ? '<b>WASD</b> Steer &middot; <b>Shift</b> Faster &middot; <b>B</b> Bell &middot; <b>F</b> Dismount'
       : '<b>WASD</b> Move &middot; <b>Shift</b> Jog &middot; <b>E</b> Interact &middot; <b>F</b> Bike';
+  }
+
+  public setDrivingHint(driving: boolean, bikeDiscovered: boolean) {
+    if (driving) {
+      this.controlsHintEl.innerHTML =
+        '<b>WASD</b> Drive &middot; <b>Space</b> Handbrake &middot; <b>C</b> Exit Car';
+      return;
+    }
+    this.setBikeDiscovered(false, bikeDiscovered);
   }
 
   public updateHUD(params: {
@@ -538,61 +565,64 @@ export class GameOverlay {
       return;
     }
     this.activeModal = 'map';
-    const scale = (v: number) => 220 + v * 3.8; // Maps [-50, 50] into [30, 410]
+    const scale = (v: number) => 220 + v * 2.28; // Maps [-82, 82] cleanly into [33, 407]
 
     const streetBars = STREETS.map((s) => {
       if (s.axis === 'x') {
         const y = scale(s.coord);
-        return `<line x1="${scale(s.min)}" y1="${y}" x2="${scale(s.max)}" y2="${y}" stroke="#2f3e59" stroke-width="20" stroke-linecap="round" />`;
+        return `<line x1="${scale(s.min)}" y1="${y}" x2="${scale(s.max)}" y2="${y}" stroke="#2e3b59" stroke-width="14" stroke-linecap="square" />`;
       }
       const x = scale(s.coord);
-      const yMax = s.name === 'Starlight Way' ? scale(43) : scale(s.max);
-      return `<line x1="${x}" y1="${scale(s.min)}" x2="${x}" y2="${yMax}" stroke="#2f3e59" stroke-width="20" stroke-linecap="round" />`;
+      return `<line x1="${x}" y1="${scale(s.min)}" x2="${x}" y2="${scale(s.max)}" stroke="#2e3b59" stroke-width="14" stroke-linecap="square" />`;
     }).join('');
 
-    // Crisp non-overlapping street name pills positioned on clean open stretches
+    // Starlight River East-West ribbon + 5 illuminated arched bridge decks
+    const riverY = scale(RIVER_Z - RIVER_HALF_W);
+    const riverH = RIVER_HALF_W * 2 * 2.28;
+    const riverSvg = `<rect x="34" y="${riverY}" width="372" height="${riverH}" fill="#245d8c" opacity="0.9" />`;
+    const bridgesSvg = BRIDGE_XS.map((bx) => {
+      const bw = (ROAD_WIDTH + SIDEWALK_WIDTH * 2) * 2.28 * 0.72;
+      return `<rect x="${scale(bx) - bw / 2}" y="${riverY - 2}" width="${bw}" height="${riverH + 4}" rx="2" fill="#3a4c6e" stroke="#f0c878" stroke-width="1.2" />`;
+    }).join('');
+
     const streetLabels = `
-      <g font-family="Plus Jakarta Sans" font-size="9" font-weight="600" text-anchor="middle">
-        <rect x="142" y="114" width="60" height="14" rx="4" fill="#142034" fill-opacity="0.88" />
-        <text x="172" y="124" fill="#dce6f5">Bell Court</text>
-
-        <rect x="278" y="213" width="66" height="14" rx="4" fill="#142034" fill-opacity="0.88" />
-        <text x="311" y="223" fill="#dce6f5">Holly Ave</text>
-
-        <rect x="132" y="312" width="66" height="14" rx="4" fill="#142034" fill-opacity="0.88" />
-        <text x="165" y="322" fill="#dce6f5">Maple Lane</text>
-
-        <g transform="translate(121, 270) rotate(-90)">
-          <rect x="-28" y="-7" width="56" height="14" rx="4" fill="#142034" fill-opacity="0.88" />
-          <text x="0" y="3" fill="#dce6f5">Pine St</text>
-        </g>
-
-        <g transform="translate(220, 276) rotate(-90)">
-          <rect x="-34" y="-7" width="68" height="14" rx="4" fill="#142034" fill-opacity="0.88" />
-          <text x="0" y="3" fill="#dce6f5">Starlight Way</text>
-        </g>
-
-        <g transform="translate(319, 170) rotate(-90)">
-          <rect x="-32" y="-7" width="64" height="14" rx="4" fill="#142034" fill-opacity="0.88" />
-          <text x="0" y="3" fill="#dce6f5">Lantern Rd</text>
-        </g>
+      <g font-family="Plus Jakarta Sans" font-size="8" font-weight="600" text-anchor="middle">
+        <rect x="190" y="${scale(-68) - 6}" width="60" height="12" rx="3" fill="#142034" fill-opacity="0.88" />
+        <text x="220" y="${scale(-68) + 3}" fill="#dce6f5">North Ring</text>
+        <rect x="155" y="${scale(-42) - 6}" width="54" height="12" rx="3" fill="#142034" fill-opacity="0.88" />
+        <text x="182" y="${scale(-42) + 3}" fill="#dce6f5">Bell Ct</text>
+        <rect x="255" y="${scale(0) - 6}" width="54" height="12" rx="3" fill="#142034" fill-opacity="0.88" />
+        <text x="282" y="${scale(0) + 3}" fill="#dce6f5">Holly Ave</text>
+        <rect x="152" y="${scale(32) - 6}" width="56" height="12" rx="3" fill="#142034" fill-opacity="0.88" />
+        <text x="180" y="${scale(32) + 3}" fill="#dce6f5">Maple Ln</text>
+        <rect x="190" y="${scale(68) - 6}" width="60" height="12" rx="3" fill="#142034" fill-opacity="0.88" />
+        <text x="220" y="${scale(68) + 3}" fill="#dce6f5">South Ring</text>
       </g>
     `;
 
     const houseRects = HOUSES.map((h) => {
       const x = scale(h.x);
       const y = scale(h.z);
+      const textCol = h.number === '18' || h.number === '43' ? '#1f1a16' : '#fff6e8';
       return `
         <g>
-          <rect x="${x - 13}" y="${y - 11}" width="26" height="22" rx="4" fill="${h.wallColor}" stroke="#f0e7d8" stroke-opacity="0.45" stroke-width="1" />
-          <text x="${x}" y="${y + 3.5}" text-anchor="middle" fill="#fff6e8" font-size="9" font-weight="700">${h.number}</text>
+          <rect x="${x - 10}" y="${y - 8.5}" width="20" height="17" rx="3" fill="${h.wallColor}" stroke="#f0e7d8" stroke-opacity="0.5" stroke-width="1" />
+          <text x="${x}" y="${y + 3}" text-anchor="middle" fill="${textCol}" font-size="7.5" font-weight="700">${h.number}</text>
         </g>
       `;
     }).join('');
 
-    const yellowCar = PARKED_CARS.find((c) => c.isYellowHero)!;
+    const carDots = PARKED_CARS.map((c) => {
+      const cx = scale(c.x);
+      const cy = scale(c.z);
+      if (c.isYellowHero) {
+        return `<rect x="${cx - 6}" y="${cy - 3.5}" width="12" height="7" rx="1.8" fill="#e6b42c" stroke="#fff" stroke-width="1" />`;
+      }
+      return `<rect x="${cx - 4}" y="${cy - 2.5}" width="8" height="5" rx="1.4" fill="${c.bodyColor}" stroke="#cbd5e1" stroke-opacity="0.7" stroke-width="0.7" />`;
+    }).join('');
+
     const clueDots = CLUES.filter((c) => this.latestFoundIds.has(c.id))
-      .map((c) => `<circle cx="${scale(c.x)}" cy="${scale(c.z)}" r="5" fill="#e4be73" />`)
+      .map((c) => `<circle cx="${scale(c.x)}" cy="${scale(c.z)}" r="4.5" fill="#e4be73" />`)
       .join('');
 
     const px = scale(this.latestPlayer.x);
@@ -603,32 +633,38 @@ export class GameOverlay {
       <div class="modal-backdrop">
         <div class="map-panel">
           <div class="panel-header">
-            <h2>Starlight Locality Map</h2>
+            <h2>Starlight Metro Map</h2>
             <button type="button" class="secondary-btn" id="close-modal">Close</button>
           </div>
           <svg viewBox="0 0 440 440" class="map-svg">
-            <rect x="20" y="20" width="400" height="400" rx="16" fill="#142034" stroke="#e4be73" stroke-opacity="0.35" stroke-width="2" />
-            <text x="220" y="38" text-anchor="middle" fill="#e4be73" font-size="12" font-weight="700">N</text>
-            <text x="220" y="410" text-anchor="middle" fill="#cbd7ea" font-size="11" font-weight="600">S (South Gate)</text>
-            <text x="404" y="224" text-anchor="middle" fill="#9fb0cb" font-size="11">E</text>
-            <text x="36" y="224" text-anchor="middle" fill="#9fb0cb" font-size="11">W</text>
+            <rect x="20" y="20" width="400" height="400" rx="16" fill="#141730" stroke="#e4be73" stroke-opacity="0.35" stroke-width="2" />
+            <text x="220" y="34" text-anchor="middle" fill="#e4be73" font-size="11" font-weight="700">N</text>
+            <text x="220" y="414" text-anchor="middle" fill="#cbd7ea" font-size="10" font-weight="600">S</text>
+            <text x="408" y="224" text-anchor="middle" fill="#9fb0cb" font-size="10">E</text>
+            <text x="32" y="224" text-anchor="middle" fill="#9fb0cb" font-size="10">W</text>
+            ${riverSvg}
             ${streetBars}
-            <circle cx="220" cy="220" r="24" fill="#3a4c68" stroke="#e4be73" stroke-width="1.5" />
-            <text x="220" y="223" text-anchor="middle" fill="#f7e2a8" font-size="8.5" font-weight="700">PLAZA</text>
-            <circle cx="${scale(POND_POS.x)}" cy="${scale(POND_POS.z)}" r="22" fill="#46729c" stroke="#9fc5ea" stroke-width="1.5" />
-            <text x="${scale(POND_POS.x)}" y="${scale(POND_POS.z) + 3}" text-anchor="middle" fill="#eaf4ff" font-size="7.5" font-weight="700">POND</text>
-            <circle cx="${scale(GAZEBO_POS.x)}" cy="${scale(GAZEBO_POS.z)}" r="17" fill="#7c4e32" stroke="#f0cd84" stroke-width="1.5" />
-            <text x="${scale(GAZEBO_POS.x)}" y="${scale(GAZEBO_POS.z) + 2.5}" text-anchor="middle" fill="#fff3d6" font-size="6.5" font-weight="700">GAZEBO</text>
+            ${bridgesSvg}
+            <circle cx="220" cy="220" r="18" fill="#3a4c68" stroke="#e4be73" stroke-width="1.3" />
+            <text x="220" y="223" text-anchor="middle" fill="#f7e2a8" font-size="6.8" font-weight="700">PLAZA</text>
+            <rect x="${scale(MALL_POS.x) - 18}" y="${scale(MALL_POS.z) - 8}" width="36" height="16" rx="3" fill="#46285f" stroke="#f06aab" stroke-width="1.2" />
+            <text x="${scale(MALL_POS.x)}" y="${scale(MALL_POS.z) + 2.5}" text-anchor="middle" fill="#ffe49e" font-size="5.8" font-weight="700">MALL</text>
+            <circle cx="${scale(POND_POS.x)}" cy="${scale(POND_POS.z)}" r="15" fill="#46729c" stroke="#9fc5ea" stroke-width="1.2" />
+            <text x="${scale(POND_POS.x)}" y="${scale(POND_POS.z) + 2.5}" text-anchor="middle" fill="#eaf4ff" font-size="5.8" font-weight="700">POND</text>
+            <circle cx="${scale(GAZEBO_POS.x)}" cy="${scale(GAZEBO_POS.z)}" r="12" fill="#7c4e32" stroke="#f0cd84" stroke-width="1.2" />
+            <text x="${scale(GAZEBO_POS.x)}" y="${scale(GAZEBO_POS.z) + 2}" text-anchor="middle" fill="#fff3d6" font-size="5" font-weight="700">GAZ</text>
+            <circle cx="${scale(WELL_POS.x)}" cy="${scale(WELL_POS.z)}" r="10" fill="#345c4b" stroke="#8ad4ad" stroke-width="1.2" />
+            <text x="${scale(WELL_POS.x)}" y="${scale(WELL_POS.z) + 2}" text-anchor="middle" fill="#e6fff0" font-size="5" font-weight="700">WELL</text>
             ${houseRects}
             ${streetLabels}
-            <rect x="${scale(yellowCar.x) - 8}" y="${scale(yellowCar.z) - 4}" width="16" height="8" rx="2" fill="#e6b42c" stroke="#fff" stroke-width="1" />
+            ${carDots}
             ${clueDots}
             <g transform="translate(${px}, ${py}) rotate(${rotDeg})">
-              <polygon points="0,-9 6,7 0,4 -6,7" fill="#ff6d6a" stroke="#fff" stroke-width="1.5" />
+              <polygon points="0,-8 5,6 0,3.5 -5,6" fill="#ff6d6a" stroke="#fff" stroke-width="1.4" />
             </g>
           </svg>
           <p style="margin-top:10px;font-size:11.5px;color:#b6c2d6;text-align:center;">
-            #2 Home &middot; Yellow bar = Car &middot; Pond &amp; Gazebo = Parks &middot; Red arrow = You
+            #2 Home &middot; River &amp; 5 Bridges &middot; Holiday Mall &middot; Red arrow = You
           </p>
         </div>
       </div>

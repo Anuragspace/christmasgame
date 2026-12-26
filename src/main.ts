@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import './ui/styles.css';
 import { createTextureBundle } from './world/textures';
@@ -15,13 +16,30 @@ import { createClueSystem } from './systems/clues';
 import { createExteriorParticles, createInteriorEmbers } from './systems/particles';
 import { SoundEngine } from './systems/audio';
 import { GameOverlay } from './ui/overlay';
+import { createInitialState, resetRunState } from './state/gameState';
+import {
+  QUALITY_ORDER,
+  QUALITY_PRESETS,
+  QualityPreset,
+  detectDefaultQuality,
+} from './state/quality';
+import { createCarPhysicsState, stepCarPhysics } from './systems/vehiclePhysics';
+import { CarRig } from './world/buildExterior';
 import {
   BIKE_SPAWN,
+  CAR_KEY_POS,
   CLUES,
+  GAZEBO_POS,
   GenderChoice,
+  MALL_POS,
   PLAYER_HOME,
+  POND_POS,
+  RIVER_HALF_W,
+  RIVER_Z,
   SANTA_HOUSE,
   STREETS,
+  WELL_POS,
+  WORLD_HALF_EXTENT,
   getExteriorGroundHeight,
 } from './world/worldData';
 
@@ -38,24 +56,74 @@ renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.1;
+renderer.toneMappingExposure = 1.16;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 
-// Slightly higher near plane (0.35) strengthens depth-buffer precision => flicker-free!
-const camera = new THREE.PerspectiveCamera(56, window.innerWidth / window.innerHeight, 0.35, 240);
+// Extended far plane (420) cleanly encompasses the expanded 164m metro city & skyline towers!
+const camera = new THREE.PerspectiveCamera(56, window.innerWidth / window.innerHeight, 0.35, 420);
 
-// ---- Selective Post-Processing Bloom (threshold > 1.0 so ONLY emissive lights bloom, snow stays crisp!) ----
+// ---- Cinematic Arcade Post-Processing Pipeline: HDR Selective Bloom + Color Grading/Vignette ----
 const composer = new EffectComposer(renderer);
 const renderPass = new RenderPass(new THREE.Scene(), camera);
 const bloomPass = new UnrealBloomPass(
   new THREE.Vector2(window.innerWidth, window.innerHeight),
-  0.24, // gentle warm halo strength
-  0.34, // soft tight radius
-  1.06  // strictly above snow & walls (<= 0.9), only bright fairy bulbs/lanterns/stars glow!
+  0.28, // crisp warm arcade glow around lights & neon signs
+  0.38, // smooth cinematic halo
+  1.02  // selective: snow/walls stay sharp, only emissive lights bloom
 );
+
+// Subtle cool-shadow / warm-highlight color grading + gentle vignette + speed-driven radial motion blur
+const colorGradePass = new ShaderPass({
+  uniforms: {
+    tDiffuse: { value: null },
+    uVignette: { value: 0.22 },
+    uSaturation: { value: 1.12 },
+    uSpeedBlur: { value: 0.0 },
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float uVignette;
+    uniform float uSaturation;
+    uniform float uSpeedBlur;
+    varying vec2 vUv;
+    void main() {
+      vec3 col;
+      if (uSpeedBlur > 0.002) {
+        vec2 dir = (vUv - vec2(0.5)) * uSpeedBlur;
+        col = texture2D(tDiffuse, vUv).rgb * 0.4;
+        col += texture2D(tDiffuse, vUv - dir * 0.5).rgb * 0.2;
+        col += texture2D(tDiffuse, vUv - dir).rgb * 0.15;
+        col += texture2D(tDiffuse, vUv + dir * 0.5).rgb * 0.15;
+        col += texture2D(tDiffuse, vUv + dir).rgb * 0.1;
+      } else {
+        col = texture2D(tDiffuse, vUv).rgb;
+      }
+      float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      // Vibrant slight saturation lift
+      col = mix(vec3(luma), col, uSaturation);
+      // Cool purple-indigo tint in shadows, warm golden lift in highlights
+      vec3 coolTint = vec3(0.95, 0.92, 1.06);
+      vec3 warmTint = vec3(1.05, 1.0, 0.93);
+      col *= mix(coolTint, warmTint, smoothstep(0.18, 0.78, luma));
+      // Gentle vignette focusing eye cleanly on the player & road ahead
+      vec2 centered = vUv * 2.0 - 1.0;
+      float vig = 1.0 - smoothstep(0.68, 1.48, length(centered)) * uVignette;
+      col *= vig;
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `,
+});
 const outputPass = new OutputPass();
 composer.addPass(renderPass);
 composer.addPass(bloomPass);
+composer.addPass(colorGradePass);
 composer.addPass(outputPass);
 
 // Clean production build: zero FPS/Geo/Tex telemetry overlay displayed!
@@ -116,28 +184,36 @@ let house24OwnerHome = false;
 let bikeUnlocked = false;
 let riderDoorOpenAmt = 0;
 
+// Dynamic parked-bicycle collider so player never clips through the parked bike!
+const bikeCollider = { x: 9999, z: 9999, radius: 0.72, tag: 'parked_bike' };
+exterior.circleColliders.push(bikeCollider);
+
 const bikeRideStart = new THREE.Vector3(-13.5, 0.095, 6.45);
 const bikeParkPos = new THREE.Vector3(BIKE_SPAWN.x, 0.145, BIKE_SPAWN.z);
 const riderWaypoints: THREE.Vector3[] = [
   new THREE.Vector3(6.8, 0.055, 2.2), // Clear curve around plaza tree & SE bench
-  new THREE.Vector3(12.2, 0.095, -2.5), // Cross Holly Avenue gently
-  new THREE.Vector3(13.0, 0.06, -5.8), // Base of #24 walkway
-  new THREE.Vector3(13.0, 0.2, -7.65), // Front step of #24
-  new THREE.Vector3(13.0, 0.42, -8.55), // Raised wooden porch right outside #24 door
+  new THREE.Vector3(14.0, 0.095, -2.0), // Cross Holly Avenue gently
+  new THREE.Vector3(16.0, 0.06, -4.1), // Base of #24 walkway (h_ne at 16, -9.9)
+  new THREE.Vector3(16.0, 0.2, -4.85), // Front step of #24
+  new THREE.Vector3(16.0, 0.42, -5.65), // Raised wooden porch right outside #24 door
 ];
-const riderInsideDoorPos = new THREE.Vector3(13.0, 0.42, -10.15);
+const riderInsideDoorPos = new THREE.Vector3(16.0, 0.42, -7.2);
 const riderPos = new THREE.Vector3();
 
 // Start player inside their cozy home (#2) on load
 player.teleport(playerHome.spawnPos.x, playerHome.spawnPos.z, playerHome.spawnPos.rotY);
 playerHome.scene.add(player.root);
 
-// ---- Game State ----
-type Mode = 'title' | 'home' | 'exterior' | 'interior';
-let mode: Mode = 'title';
-let readMorningNote = false;
-let giftOpened = false;
-let transitioning = false;
+// ---- Centralized Game State & Vehicle Controller ----
+const gameState = createInitialState();
+const carPhysics = createCarPhysicsState();
+let activeCarRig: CarRig | null = null;
+const carVel = new Map<string, { vx: number; vz: number }>();
+const bikeVel = { vx: 0, vz: 0 };
+let mode = gameState.mode;
+let readMorningNote = gameState.readMorningNote;
+let giftOpened = gameState.giftOpened;
+let transitioning = gameState.transitioning;
 let tabHidden = false;
 let pendingKnockTimer: number | null = null;
 // Smooth camera focus when a neighbor opens their door to greet you!
@@ -187,8 +263,11 @@ function getNearestStreetName(x: number, z: number): string {
   if (mode === 'home') return 'Your Home (#2)';
   if (mode === 'interior') return "Santa's Living Room";
   if (Math.hypot(x, z) < 8.5) return 'Central Plaza';
-  if (Math.hypot(x + 39.5, z - 36.5) < 10) return 'Frozen Wishing Pond';
-  if (Math.hypot(x - 39.2, z + 37.2) < 9) return 'Carol Gazebo';
+  if (Math.hypot(x - POND_POS.x, z - POND_POS.z) < 11) return 'Frozen Wishing Pond';
+  if (Math.hypot(x - GAZEBO_POS.x, z - GAZEBO_POS.z) < 9.5) return 'Carol Gazebo';
+  if (Math.hypot(x - WELL_POS.x, z - WELL_POS.z) < 8.5) return 'Wishing Well Park';
+  if (Math.hypot(x - MALL_POS.x, z - MALL_POS.z) < 12) return 'Starlight Holiday Mall';
+  if (Math.abs(z - RIVER_Z) < RIVER_HALF_W + 1.5) return 'Starlight River Bridge';
   let best = 'Starlight Way';
   let bestDist = Infinity;
   for (const st of STREETS) {
@@ -199,6 +278,131 @@ function getNearestStreetName(x: number, z: number): string {
     }
   }
   return best;
+}
+
+function updateCarCollider(rig: CarRig) {
+  const c = Math.abs(Math.cos(rig.group.rotation.y));
+  const s = Math.abs(Math.sin(rig.group.rotation.y));
+  const ex = 0.96 * c + 2.08 * s;
+  const ez = 0.96 * s + 2.08 * c;
+  exterior.colliders[rig.colliderIndex] = {
+    minX: rig.group.position.x - ex,
+    maxX: rig.group.position.x + ex,
+    minZ: rig.group.position.z - ez,
+    maxZ: rig.group.position.z + ez,
+    tag: rig.id,
+  };
+}
+
+/**
+ * Tight dual-sphere collision check matching the exact sculpted retro car body
+ * (width ~1.7m, length ~3.9m -> front/rear bumper spheres at +/-1.0m, r=0.84m).
+ * Only collides when fenders/bumpers genuinely touch — ZERO invisible gaps!
+ */
+function canCarOccupy(x: number, z: number, ignoreIdx: number, yaw = 0): boolean {
+  const r = 0.84;
+  if (Math.abs(x) > WORLD_HALF_EXTENT - 1.6 || Math.abs(z) > WORLD_HALF_EXTENT - 1.6) return false;
+  const fx = Math.sin(yaw) * 1.02;
+  const fz = Math.cos(yaw) * 1.02;
+  const pts: Array<[number, number]> = [
+    [x + fx, z + fz],
+    [x - fx, z - fz],
+  ];
+  for (const [px, pz] of pts) {
+    for (let i = 0; i < exterior.colliders.length; i++) {
+      if (i === ignoreIdx) continue;
+      const b = exterior.colliders[i];
+      if (px + r > b.minX && px - r < b.maxX && pz + r > b.minZ && pz - r < b.maxZ) return false;
+    }
+    for (const cc of exterior.circleColliders) {
+      if (cc.tag === 'parked_bike') continue;
+      if (Math.hypot(px - cc.x, pz - cc.z) < cc.radius + r * 0.72) return false;
+    }
+  }
+  return true;
+}
+
+function findNearestCarRig(x: number, z: number, maxDist: number): CarRig | null {
+  let best: CarRig | null = null;
+  let bestD = maxDist;
+  for (const rig of exterior.carRigs.values()) {
+    const d = Math.hypot(x - rig.group.position.x, z - rig.group.position.z);
+    if (d < bestD) {
+      bestD = d;
+      best = rig;
+    }
+  }
+  return best;
+}
+
+function handleCarKeyAction() {
+  if (mode !== 'exterior' || transitioning || overlay.isModalOpen()) return;
+  // Already driving a car -> exit cleanly on the right side!
+  if (activeCarRig) {
+    const rig = activeCarRig;
+    const ry = rig.group.rotation.y;
+    const rightX = Math.cos(ry);
+    const rightZ = -Math.sin(ry);
+    let exitX = rig.group.position.x + rightX * 1.95;
+    let exitZ = rig.group.position.z + rightZ * 1.95;
+    if (!canCarOccupy(exitX, exitZ, rig.colliderIndex)) {
+      exitX = rig.group.position.x - rightX * 1.95;
+      exitZ = rig.group.position.z - rightZ * 1.95;
+    }
+    rig.chassisPivot.rotation.set(0, 0, 0);
+    rig.chassisPivot.position.y = 0;
+    rig.brakeLightMat.emissiveIntensity = 0.85;
+    rig.headlightMat.emissiveIntensity = rig.id === 'car_yellow' ? 1.85 : 0.75;
+    rig.frontWheelPivots.forEach((p) => (p.rotation.y = 0));
+    updateCarCollider(rig);
+
+    activeCarRig = null;
+    gameState.vehicleMode = 'foot';
+    gameState.activeCarId = null;
+    carPhysics.speed = 0;
+    player.root.visible = true;
+    player.teleport(exitX, exitZ, ry);
+    overlay.setDrivingHint(false, bikeUnlocked);
+    overlay.showToast(`Parked ${rig.name}.`, 2000);
+    return;
+  }
+
+  // Secret brass Car Key pickup beside the Wishing Well snowman!
+  if (
+    !gameState.hasCarKey &&
+    Math.hypot(player.position.x - CAR_KEY_POS.x, player.position.z - CAR_KEY_POS.z) < 2.9
+  ) {
+    gameState.hasCarKey = true;
+    exterior.setCarKeyVisible(false);
+    audio.playClueChime(6);
+    overlay.showToast('Found the car key! Press C near any car to drive.', 4200);
+    return;
+  }
+
+  // Enter nearest car (or hint to find the key!)
+  const rig = findNearestCarRig(player.position.x, player.position.z, 3.6);
+  if (rig) {
+    if (!gameState.hasCarKey) {
+      audio.playWrongDoor();
+      overlay.showToast('Find the car key to ride this.', 3400);
+      return;
+    }
+    if (player.isRiding) toggleBikeMount();
+    activeCarRig = rig;
+    gameState.vehicleMode = 'car';
+    gameState.activeCarId = rig.id;
+    carPhysics.speed = 0;
+    carPhysics.steerAngle = 0;
+    carPhysics.roll = 0;
+    carPhysics.pitch = 0;
+    player.root.visible = false;
+    rig.headlightMat.emissiveIntensity = 2.4;
+    camYaw = rig.group.rotation.y + Math.PI;
+    manualOrbitTimer = 0;
+    audio.playDoorLatch();
+    overlay.setDrivingHint(true, bikeUnlocked);
+    overlay.showToast(`Driving ${rig.name}! WASD Drive · Space Brake · C Exit`, 3400);
+  }
 }
 
 function computeObjectiveText(): string {
@@ -319,7 +523,28 @@ function findCurrentInteraction(): ActiveInteraction | null {
     return null;
   }
 
-  // Exterior: strict priority so UI never overrides! Active Clue -> House Door -> Discovered Bike
+  // Driving mode: quick Exit prompt
+  if (activeCarRig) {
+    return {
+      key: 'C',
+      label: `Exit ${activeCarRig.name}`,
+      run: () => handleCarKeyAction(),
+    };
+  }
+
+  // Secret brass Car Key pickup beside the Wishing Well snowman (self-discovery!)
+  if (
+    !gameState.hasCarKey &&
+    Math.hypot(player.position.x - CAR_KEY_POS.x, player.position.z - CAR_KEY_POS.z) < 2.9
+  ) {
+    return {
+      key: 'C',
+      label: 'Grab Car Key',
+      run: () => handleCarKeyAction(),
+    };
+  }
+
+  // Exterior: strict priority so UI never overrides! Active Clue -> House Door -> Car -> Discovered Bike
   const nearClue = clueSystem.getNearestInteractableClue(player.position.x, player.position.z, 3.1);
   if (nearClue) {
     return {
@@ -409,6 +634,15 @@ function findCurrentInteraction(): ActiveInteraction | null {
     };
   }
 
+  const nearCar = findNearestCarRig(player.position.x, player.position.z, 3.6);
+  if (nearCar) {
+    return {
+      key: 'C',
+      label: gameState.hasCarKey ? `Drive ${nearCar.name}` : 'Find the car key to ride this',
+      run: () => handleCarKeyAction(),
+    };
+  }
+
   if (
     !player.isRiding &&
     bikeUnlocked &&
@@ -492,15 +726,15 @@ async function exitSantaHouse() {
   await overlay.transition(() => {
     interior.scene.remove(player.root);
     exterior.scene.add(player.root);
-    player.teleport(SANTA_HOUSE.x, -32.6, 0);
+    player.teleport(SANTA_HOUSE.x, SANTA_HOUSE.z + SANTA_HOUSE.depth / 2 + 2.8, 0);
     mode = 'exterior';
     // Position camera cleanly OUT on Bell Court (south of #18) facing North — zero wall occlusion!
     camYaw = 0;
     camPitch = 0.25;
     camDistance = 7.2;
     manualOrbitTimer = 0;
-    currentCamPos.set(SANTA_HOUSE.x, 3.6, -25.4);
-    currentLookAt.set(SANTA_HOUSE.x, 1.6, -32.8);
+    currentCamPos.set(SANTA_HOUSE.x, 3.6, SANTA_HOUSE.z + SANTA_HOUSE.depth / 2 + 9.8);
+    currentLookAt.set(SANTA_HOUSE.x, 1.6, SANTA_HOUSE.z + SANTA_HOUSE.depth / 2 + 2.2);
     audio.setInteriorMode(false);
   });
   transitioning = false;
@@ -509,6 +743,18 @@ async function exitSantaHouse() {
 function resetGame() {
   clearPendingKnock();
   doorFocusTimer = 0;
+  if (activeCarRig) {
+    activeCarRig = null;
+    player.root.visible = true;
+  }
+  resetRunState(gameState);
+  carPhysics.speed = 0;
+  carPhysics.steerAngle = 0;
+  carVel.clear();
+  bikeVel.vx = 0;
+  bikeVel.vz = 0;
+  exterior.resetCars();
+  exterior.setCarKeyVisible(true);
   clueSystem.reset();
   exterior.setSantaCandyVisible(false);
   exterior.resetDynamicNeighbors();
@@ -565,6 +811,12 @@ const overlay = new GameOverlay(uiRoot, {
     audio.unlock();
     return audio.toggleMute();
   },
+  onCycleQuality: () => {
+    const idx = QUALITY_ORDER.indexOf(currentQuality);
+    const next = QUALITY_ORDER[(idx + 1) % QUALITY_ORDER.length];
+    applyQuality(next);
+    return QUALITY_PRESETS[next].label;
+  },
   onSantaChuckle: () => {
     audio.playSantaChuckle();
   },
@@ -596,7 +848,11 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (code === 'KeyF') {
-    toggleBikeMount();
+    if (!activeCarRig) toggleBikeMount();
+    return;
+  }
+  if (code === 'KeyC') {
+    handleCarKeyAction();
     return;
   }
   if (code === 'KeyB' && player.isRiding) {
@@ -645,9 +901,43 @@ canvas.addEventListener(
   { passive: false }
 );
 
+let currentQuality: QualityPreset = detectDefaultQuality();
+function applyQuality(preset: QualityPreset) {
+  currentQuality = preset;
+  const cfg = QUALITY_PRESETS[preset];
+  try {
+    window.localStorage.setItem('fys_quality', preset);
+  } catch {
+    // ignore storage errors in private browsing
+  }
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, cfg.pixelRatioCap));
+  renderer.shadowMap.enabled = cfg.shadowsEnabled;
+  renderer.toneMappingExposure = cfg.exposure;
+  bloomPass.enabled = cfg.bloomEnabled;
+  colorGradePass.enabled = cfg.colorGradeEnabled;
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  composer.setSize(window.innerWidth, window.innerHeight);
+  bloomPass.resolution.set(window.innerWidth, window.innerHeight);
+  overlay.setQualityLabel(cfg.label);
+}
+applyQuality(currentQuality);
+
+window.addEventListener('blur', () => {
+  keys.clear();
+  isDragging = false;
+});
+
+window.addEventListener('pagehide', () => {
+  clearPendingKnock();
+  exteriorParticles.dispose();
+  interiorEmbers.dispose();
+});
+
 window.addEventListener('resize', () => {
+  const cfg = QUALITY_PRESETS[currentQuality];
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, cfg.pixelRatioCap));
   renderer.setSize(window.innerWidth, window.innerHeight);
   composer.setSize(window.innerWidth, window.innerHeight);
   bloomPass.resolution.set(window.innerWidth, window.innerHeight);
@@ -840,12 +1130,21 @@ function tick() {
   }
 
   if (mode === 'title') {
-    const drift = Math.sin(elapsed * 0.14) * 4.5;
-    camera.position.set(drift, 5.4 + Math.sin(elapsed * 0.22) * 0.35, 38.5);
-    camera.lookAt(0, 2.5, 4);
+    const drift = Math.sin(elapsed * 0.14) * 6.5;
+    camera.position.set(drift, 8.2 + Math.sin(elapsed * 0.22) * 0.5, 44.0);
+    camera.lookAt(0, 2.5, -14);
     renderPass.scene = exterior.scene;
     composer.render();
     return;
+  }
+
+  // Sync parked-bicycle dynamic collider so player never clips through parked bike!
+  if (mode === 'exterior' && bike.group.visible && !bike.isMounted) {
+    bikeCollider.x = bike.position.x;
+    bikeCollider.z = bike.position.z;
+  } else {
+    bikeCollider.x = 9999;
+    bikeCollider.z = 9999;
   }
 
   const keyFwd =
@@ -867,27 +1166,171 @@ function tick() {
         ? { minX: -7.6, maxX: 7.6, minZ: -6.2, maxZ: 6.2 }
         : undefined;
 
-  const activeCircleColliders = mode === 'exterior' ? exterior.circleColliders : [];
-  const groundFn = mode === 'exterior' ? getExteriorGroundHeight : undefined;
-  player.update(dt, { forward, right, jog }, camYaw, activeColliders, activeCircleColliders, activeBounds, groundFn);
+  if (mode === 'exterior' && activeCarRig) {
+    const rig = activeCarRig;
+    const handbrake = !locked && keys.has('Space');
+    const step = stepCarPhysics(
+      carPhysics,
+      { throttle: forward, steer: -right, handbrake },
+      dt
+    );
+    const nextYaw = rig.group.rotation.y + step.yawDelta;
+    const nextX = rig.group.position.x + Math.sin(nextYaw) * step.forwardDist;
+    const nextZ = rig.group.position.z + Math.cos(nextYaw) * step.forwardDist;
 
-  if (player.isRiding) {
-    bike.setSpin(player.currentSpeed, dt, player.steerAngle);
+    if (canCarOccupy(nextX, nextZ, rig.colliderIndex, nextYaw)) {
+      rig.group.position.x = nextX;
+      rig.group.position.z = nextZ;
+      rig.group.rotation.y = nextYaw;
+    } else {
+      // Check car-to-car collision & transfer momentum impulse to the struck stationary car!
+      let hitCar: CarRig | null = null;
+      let hitDist = 3.2;
+      for (const other of exterior.carRigs.values()) {
+        if (other.id === rig.id) continue;
+        const d = Math.hypot(nextX - other.group.position.x, nextZ - other.group.position.z);
+        if (d < hitDist) {
+          hitDist = d;
+          hitCar = other;
+        }
+      }
+      if (hitCar && Math.abs(carPhysics.speed) > 0.6) {
+        const nx = hitCar.group.position.x - rig.group.position.x;
+        const nz = hitCar.group.position.z - rig.group.position.z;
+        const nLen = Math.hypot(nx, nz) || 1;
+        const impulse = Math.max(1.8, Math.abs(carPhysics.speed) * 0.72);
+        carVel.set(hitCar.id, { vx: (nx / nLen) * impulse, vz: (nz / nLen) * impulse });
+        carPhysics.speed *= 0.35;
+      } else if (canCarOccupy(nextX, rig.group.position.z, rig.colliderIndex, nextYaw)) {
+        rig.group.position.x = nextX;
+        rig.group.rotation.y = nextYaw;
+        carPhysics.speed *= 0.82;
+      } else if (canCarOccupy(rig.group.position.x, nextZ, rig.colliderIndex, nextYaw)) {
+        rig.group.position.z = nextZ;
+        rig.group.rotation.y = nextYaw;
+        carPhysics.speed *= 0.82;
+      } else {
+        carPhysics.speed *= -0.18;
+      }
+    }
+
+    // Car-to-Bicycle push physics when bumping the parked bicycle!
+    if (bike.group.visible && !bike.isMounted) {
+      const bdx = bike.position.x - rig.group.position.x;
+      const bdz = bike.position.z - rig.group.position.z;
+      const bd = Math.hypot(bdx, bdz);
+      if (bd < 2.25 && Math.abs(carPhysics.speed) > 0.5) {
+        const len = bd || 1;
+        const push = Math.max(2.6, Math.abs(carPhysics.speed) * 0.92);
+        bikeVel.vx = (bdx / len) * push;
+        bikeVel.vz = (bdz / len) * push;
+      }
+    }
+
+    const carGroundY = getExteriorGroundHeight(rig.group.position.x, rig.group.position.z);
+    rig.group.position.y += (carGroundY - rig.group.position.y) * Math.min(1, dt * 16);
+
+    // Apply articulated wheel steering, wheel spin, chassis roll/pitch, suspension bounce & brake lights!
+    rig.frontWheelPivots.forEach((p) => {
+      p.rotation.y = carPhysics.steerAngle;
+    });
+    rig.wheelSpinMeshes.forEach((m) => {
+      m.rotation.x = carPhysics.wheelSpin;
+    });
+    rig.chassisPivot.rotation.z = carPhysics.roll;
+    rig.chassisPivot.rotation.x = carPhysics.pitch;
+    rig.chassisPivot.position.y = carPhysics.bounceY;
+    rig.brakeLightMat.emissiveIntensity = carPhysics.braking ? 3.2 : 0.95;
+
+    updateCarCollider(rig);
+    player.teleport(rig.group.position.x, rig.group.position.z, rig.group.rotation.y);
+
+    // Whisper-subtle motion blur ONLY when cruising continuously at near-top speed (>82%)!
+    const speedRatio = Math.min(1, Math.abs(carPhysics.speed) / 11.2);
+    const targetFov = 56 + speedRatio * 6.0;
+    if (Math.abs(camera.fov - targetFov) > 0.05) {
+      camera.fov += (targetFov - camera.fov) * Math.min(1, dt * 7);
+      camera.updateProjectionMatrix();
+    }
+    const targetBlur = speedRatio > 0.82 ? ((speedRatio - 0.82) / 0.18) * 0.0045 : 0.0;
+    colorGradePass.uniforms.uSpeedBlur.value += (targetBlur - colorGradePass.uniforms.uSpeedBlur.value) * Math.min(1, dt * 4);
+
+    // Smooth GTA-style chase camera swinging gracefully behind the moving car
+    manualOrbitTimer = Math.max(0, manualOrbitTimer - dt);
+    if (manualOrbitTimer <= 0 && !locked && Math.abs(carPhysics.speed) > 0.5) {
+      const targetCamYaw = rig.group.rotation.y + Math.PI;
+      let diff = targetCamYaw - camYaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      camYaw += diff * Math.min(1, dt * 5.2);
+    }
   } else {
-    audio.playFootstep(dt, !locked && player.isMoving, player.isJogging);
+    // Restore crisp walking/biking FOV & zero motion blur
+    if (Math.abs(camera.fov - 56) > 0.05) {
+      camera.fov += (56 - camera.fov) * Math.min(1, dt * 8);
+      camera.updateProjectionMatrix();
+    }
+    colorGradePass.uniforms.uSpeedBlur.value *= 0.8;
+
+    const activeCircleColliders = mode === 'exterior' ? exterior.circleColliders : [];
+    const groundFn = mode === 'exterior' ? getExteriorGroundHeight : undefined;
+    player.update(dt, { forward, right, jog }, camYaw, activeColliders, activeCircleColliders, activeBounds, groundFn);
+
+    if (player.isRiding) {
+      bike.setSpin(player.currentSpeed, dt, player.steerAngle);
+    } else {
+      audio.playFootstep(dt, !locked && player.isMoving, player.isJogging);
+    }
+
+    // Smooth auto-follow camera when turning left/right along streets (only when not manually dragging!)
+    manualOrbitTimer = Math.max(0, manualOrbitTimer - dt);
+    if (mode === 'exterior' && manualOrbitTimer <= 0 && !locked && player.isMoving && Math.abs(right) > 0) {
+      const targetCamYaw = player.yaw + Math.PI;
+      let diff = targetCamYaw - camYaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      camYaw += diff * Math.min(1, dt * 1.45);
+    }
   }
 
-  // Smooth auto-follow camera when turning left/right along streets (only when not manually dragging!)
-  manualOrbitTimer = Math.max(0, manualOrbitTimer - dt);
-  if (mode === 'exterior' && manualOrbitTimer <= 0 && !locked && player.isMoving && Math.abs(right) > 0) {
-    const targetCamYaw = player.yaw + Math.PI;
-    let diff = targetCamYaw - camYaw;
-    while (diff > Math.PI) diff -= Math.PI * 2;
-    while (diff < -Math.PI) diff += Math.PI * 2;
-    camYaw += diff * Math.min(1, dt * 1.45);
+  // Step momentum damping for any cars or bicycle pushed by collisions!
+  if (mode === 'exterior') {
+    for (const [id, vel] of carVel.entries()) {
+      const other = exterior.carRigs.get(id);
+      if (!other) {
+        carVel.delete(id);
+        continue;
+      }
+      const nx = other.group.position.x + vel.vx * dt;
+      const nz = other.group.position.z + vel.vz * dt;
+      if (canCarOccupy(nx, nz, other.colliderIndex, other.group.rotation.y)) {
+        other.group.position.x = nx;
+        other.group.position.z = nz;
+        other.group.position.y = getExteriorGroundHeight(nx, nz);
+        updateCarCollider(other);
+      } else {
+        vel.vx *= -0.2;
+        vel.vz *= -0.2;
+      }
+      const damp = Math.exp(-5.2 * dt);
+      vel.vx *= damp;
+      vel.vz *= damp;
+      if (Math.hypot(vel.vx, vel.vz) < 0.06) carVel.delete(id);
+    }
+    if (bike.group.visible && !bike.isMounted && (Math.abs(bikeVel.vx) > 0.05 || Math.abs(bikeVel.vz) > 0.05)) {
+      const bx = bike.position.x + bikeVel.vx * dt;
+      const bz = bike.position.z + bikeVel.vz * dt;
+      if (Math.abs(bx) < WORLD_HALF_EXTENT - 2 && Math.abs(bz) < WORLD_HALF_EXTENT - 2) {
+        bike.placeAt(bx, bz, bike.group.rotation.y);
+        bike.group.position.y = getExteriorGroundHeight(bx, bz);
+      }
+      const bdamp = Math.exp(-4.5 * dt);
+      bikeVel.vx *= bdamp;
+      bikeVel.vz *= bdamp;
+    }
   }
 
-  const rideDistBonus = player.isRiding ? 1.8 : 0;
+  const rideDistBonus = activeCarRig ? 2.6 : player.isRiding ? 1.8 : 0;
   const effDist = camDistance + rideDistBonus;
   desiredOffset.set(
     Math.sin(camYaw) * Math.cos(camPitch) * effDist,
@@ -964,8 +1407,13 @@ function tick() {
   });
 
   const activeScene = mode === 'home' ? playerHome.scene : mode === 'interior' ? interior.scene : exterior.scene;
-  renderPass.scene = activeScene;
-  composer.render();
+  const qCfg = QUALITY_PRESETS[currentQuality];
+  if (!qCfg.bloomEnabled && !qCfg.colorGradeEnabled) {
+    renderer.render(activeScene, camera);
+  } else {
+    renderPass.scene = activeScene;
+    composer.render();
+  }
 }
 
 tick();

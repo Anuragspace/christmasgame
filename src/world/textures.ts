@@ -124,10 +124,10 @@ function createAsphaltTextures(): [THREE.CanvasTexture, THREE.CanvasTexture] {
   const [c, ctx] = createCanvas(512, 512);
   const [r, rctx] = createCanvas(512, 512);
 
-  ctx.fillStyle = '#2d3442';
+  ctx.fillStyle = '#383850';
   ctx.fillRect(0, 0, 512, 512);
-  // Rough base with glossy frosted/damp sheen patches for subtle lamp reflection
-  rctx.fillStyle = '#cfcfcf';
+  // Balanced urban slate roughness so warm streetlamp glow pools softly on roads
+  rctx.fillStyle = '#bdbdbd';
   rctx.fillRect(0, 0, 512, 512);
 
   for (let i = 0; i < 5000; i++) {
@@ -442,20 +442,21 @@ function createTwilightEnvMap(renderer: THREE.WebGLRenderer): THREE.Texture {
   pmrem.compileEquirectangularShader();
   const [c, ctx] = createCanvas(512, 256);
   const g = ctx.createLinearGradient(0, 0, 0, 256);
-  g.addColorStop(0.0, '#0a1226');
-  g.addColorStop(0.4, '#1b2c4e');
-  g.addColorStop(0.55, '#3b4a68');
-  g.addColorStop(0.7, '#222b3e');
-  g.addColorStop(1.0, '#141a26');
+  g.addColorStop(0.0, '#17172f');
+  g.addColorStop(0.35, '#29264f');
+  g.addColorStop(0.52, '#5a4388');
+  g.addColorStop(0.68, '#2d2444');
+  g.addColorStop(1.0, '#1a1728');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 512, 256);
 
-  // Warm soft lamp bounces along the horizon for crisp car/ornament highlights
+  // Rich arcade urban bounce lights (amber, pink, cyan, soft gold) for cars/glass/ornaments!
   const highlights = [
-    { x: 90, y: 122, r: 42, col: 'rgba(255, 198, 128, 0.72)' },
-    { x: 245, y: 118, r: 52, col: 'rgba(255, 210, 148, 0.65)' },
-    { x: 390, y: 125, r: 45, col: 'rgba(255, 188, 118, 0.68)' },
-    { x: 165, y: 55, r: 30, col: 'rgba(202, 224, 255, 0.7)' },
+    { x: 90, y: 122, r: 46, col: 'rgba(255, 155, 66, 0.72)' },
+    { x: 245, y: 118, r: 56, col: 'rgba(245, 200, 121, 0.68)' },
+    { x: 375, y: 124, r: 46, col: 'rgba(240, 106, 171, 0.56)' },
+    { x: 455, y: 118, r: 40, col: 'rgba(73, 216, 192, 0.48)' },
+    { x: 165, y: 55, r: 34, col: 'rgba(205, 192, 255, 0.72)' },
   ];
   for (const h of highlights) {
     const hg = ctx.createRadialGradient(h.x, h.y, 2, h.x, h.y, h.r);

@@ -62,8 +62,8 @@ export function createExteriorParticles(
     };
   };
 
-  const farSnow = createSnowLayer(520, 0.24, 92, 1.35, 0.58);
-  const nearSnow = createSnowLayer(210, 0.36, 44, 2.05, 0.62);
+  const farSnow = createSnowLayer(620, 0.24, 124, 1.35, 0.58);
+  const nearSnow = createSnowLayer(240, 0.36, 52, 2.05, 0.62);
 
   // ---- Soft curling chimney smoke puffs ----
   interface SmokePuff {
@@ -94,22 +94,32 @@ export function createExteriorParticles(
     }
   }
 
-  // ---- Subtle footstep snow puffs ----
+  // ---- Zero-allocation pooled footstep snow puffs (ring buffer of 12 pre-allocated sprites!) ----
   interface StepPuff {
     sprite: THREE.Sprite;
+    material: THREE.SpriteMaterial;
+    active: boolean;
     age: number;
     life: number;
     vx: number;
     vz: number;
   }
-  const stepPuffs: StepPuff[] = [];
+  const POOL_SIZE = 12;
+  const stepPool: StepPuff[] = [];
+  let poolIdx = 0;
   let stepCooldown = 0;
-  const stepMatBase = new THREE.SpriteMaterial({
-    map: smokeTex,
-    transparent: true,
-    opacity: 0.34,
-    depthWrite: false,
-  });
+  for (let i = 0; i < POOL_SIZE; i++) {
+    const mat = new THREE.SpriteMaterial({
+      map: smokeTex,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
+    const s = new THREE.Sprite(mat);
+    s.visible = false;
+    scene.add(s);
+    stepPool.push({ sprite: s, material: mat, active: false, age: 0, life: 0.55, vx: 0, vz: 0 });
+  }
 
   return {
     update: (dt, time, playerPos, isMoving, isJogging) => {
@@ -123,7 +133,6 @@ export function createExteriorParticles(
           arr[i3] += Math.sin(time * 0.55 + layer.phases[i]) * 0.35 * dt;
           arr[i3 + 2] += Math.cos(time * 0.42 + layer.phases[i]) * 0.25 * dt;
 
-          // Keep snowfall gently centered around the player
           if (arr[i3 + 1] < 0) arr[i3 + 1] = 24 + Math.random() * 3;
           if (arr[i3] - playerPos.x > half) arr[i3] -= layer.spread;
           else if (arr[i3] - playerPos.x < -half) arr[i3] += layer.spread;
@@ -147,29 +156,31 @@ export function createExteriorParticles(
         (p.sprite.material as THREE.SpriteMaterial).opacity = Math.sin(t * Math.PI) * 0.36;
       }
 
-      // Footstep snow dust puffs
+      // Reuse pooled sprites with zero GC / material allocation churn!
       stepCooldown -= dt;
       if (isMoving && stepCooldown <= 0) {
         stepCooldown = isJogging ? 0.22 : 0.36;
-        const s = new THREE.Sprite(stepMatBase.clone());
-        s.position.set(playerPos.x + (Math.random() - 0.5) * 0.24, 0.14, playerPos.z + (Math.random() - 0.5) * 0.24);
-        s.scale.set(0.26, 0.2, 1);
-        scene.add(s);
-        stepPuffs.push({
-          sprite: s,
-          age: 0,
-          life: 0.55,
-          vx: (Math.random() - 0.5) * 0.5,
-          vz: (Math.random() - 0.5) * 0.5,
-        });
+        const slot = stepPool[poolIdx];
+        poolIdx = (poolIdx + 1) % POOL_SIZE;
+        slot.active = true;
+        slot.age = 0;
+        slot.vx = (Math.random() - 0.5) * 0.5;
+        slot.vz = (Math.random() - 0.5) * 0.5;
+        slot.sprite.position.set(
+          playerPos.x + (Math.random() - 0.5) * 0.24,
+          0.14,
+          playerPos.z + (Math.random() - 0.5) * 0.24
+        );
+        slot.sprite.scale.set(0.26, 0.2, 1);
+        slot.material.opacity = 0.28;
+        slot.sprite.visible = true;
       }
-      for (let i = stepPuffs.length - 1; i >= 0; i--) {
-        const sp = stepPuffs[i];
+      for (const sp of stepPool) {
+        if (!sp.active) continue;
         sp.age += dt;
         if (sp.age >= sp.life) {
-          scene.remove(sp.sprite);
-          sp.sprite.material.dispose();
-          stepPuffs.splice(i, 1);
+          sp.active = false;
+          sp.sprite.visible = false;
         } else {
           const t = sp.age / sp.life;
           sp.sprite.position.x += sp.vx * dt;
@@ -177,7 +188,7 @@ export function createExteriorParticles(
           sp.sprite.position.z += sp.vz * dt;
           const sc = 0.26 + t * 0.52;
           sp.sprite.scale.set(sc, sc * 0.72, 1);
-          (sp.sprite.material as THREE.SpriteMaterial).opacity = (1 - t) * 0.28;
+          sp.material.opacity = (1 - t) * 0.28;
         }
       }
     },
@@ -189,7 +200,8 @@ export function createExteriorParticles(
       nearSnow.geo.dispose();
       nearSnow.mat.dispose();
       smokeMat.dispose();
-      stepMatBase.dispose();
+      for (const p of puffs) (p.sprite.material as THREE.SpriteMaterial).dispose();
+      for (const sp of stepPool) sp.material.dispose();
     },
   };
 }

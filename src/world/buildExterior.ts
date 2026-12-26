@@ -1,17 +1,28 @@
 import * as THREE from 'three';
 import { TextureBundle } from './textures';
 import { NEIGHBOR_PALETTES, NeighborActor, createNeighborActor } from '../entities/neighbors';
+import { buildCityExpansion } from './citySkyline';
+import { CarRig, makeRetroEuropeanCar } from './vehicleModel';
+import { buildStorefront } from './storefronts';
+export type { CarRig } from './vehicleModel';
 import {
+  CLUE5_TREE_POS,
+  CAR_KEY_POS,
   CircleCollider,
   ColliderBox,
   ENTRY_TREE_POS,
   GAZEBO_POS,
   HOUSES,
   HouseDef,
+  MALL_POS,
   PARKED_CARS,
   PLAZA_RADIUS,
   POND_POS,
   REINDEER_POS,
+  RIVER_HALF_W,
+  RIVER_Z,
+  ROAD_COORDS_X,
+  ROAD_COORDS_Z,
   ROAD_WIDTH,
   SIDEWALK_WIDTH,
   STREETS,
@@ -61,11 +72,14 @@ export interface ExteriorWorld {
   scene: THREE.Scene;
   colliders: ColliderBox[];
   circleColliders: CircleCollider[];
+  carRigs: Map<string, CarRig>;
   doorZones: DoorZone[];
   twinkles: TwinkleEntry[];
   swayTrees: Array<{ group: THREE.Object3D; phase: number; amp: number }>;
   chimneySources: THREE.Vector3[];
   setSantaCandyVisible: (visible: boolean) => void;
+  setCarKeyVisible: (visible: boolean) => void;
+  resetCars: () => void;
   setDoorManualOpen: (houseId: string, openAmt: number) => void;
   triggerHouseDoorGreeting: (houseId: string, holdSeconds?: number) => HouseDoorRig | null;
   resetDynamicNeighbors: () => void;
@@ -609,124 +623,8 @@ function makeCandyCane(height = 1.15): THREE.Group {
   return g;
 }
 
-function makeParkedCar(car: (typeof PARKED_CARS)[number]): THREE.Group {
-  const g = new THREE.Group();
-  g.position.set(car.x, 0.095, car.z);
-  g.rotation.y = car.rotY;
-
-  const paintMat = new THREE.MeshPhysicalMaterial({
-    color: car.bodyColor,
-    roughness: car.isYellowHero ? 0.22 : 0.28,
-    metalness: 0.35,
-    clearcoat: 0.9,
-    clearcoatRoughness: 0.14,
-  });
-  const glassMat = new THREE.MeshPhysicalMaterial({
-    color: '#1e2a3a',
-    roughness: 0.12,
-    metalness: 0.25,
-    clearcoat: 1.0,
-  });
-  const trimMat = new THREE.MeshStandardMaterial({ color: '#c8d0dc', roughness: 0.3, metalness: 0.85 });
-  const tireMat = new THREE.MeshStandardMaterial({ color: '#1b1f27', roughness: 0.85 });
-
-  const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.76, 0.62, 3.92), paintMat);
-  chassis.position.y = 0.6;
-  chassis.castShadow = true;
-  chassis.receiveShadow = true;
-  g.add(chassis);
-
-  const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.56, 2.08), paintMat);
-  cabin.position.set(0, 1.15, -0.18);
-  cabin.castShadow = true;
-  g.add(cabin);
-
-  const roofSnow = new THREE.Mesh(
-    new THREE.BoxGeometry(1.42, 0.08, 1.88),
-    new THREE.MeshStandardMaterial({ color: '#d5e0ee', roughness: 0.92 })
-  );
-  roofSnow.position.set(0, 1.46, -0.18);
-  g.add(roofSnow);
-
-  const windshield = new THREE.Mesh(new THREE.BoxGeometry(1.44, 0.44, 0.06), glassMat);
-  windshield.position.set(0, 1.13, 0.86);
-  windshield.rotation.x = -0.22;
-  g.add(windshield);
-  const rearGlass = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.42, 0.06), glassMat);
-  rearGlass.position.set(0, 1.13, -1.22);
-  rearGlass.rotation.x = 0.18;
-  g.add(rearGlass);
-  const sideGlass = new THREE.Mesh(new THREE.BoxGeometry(1.58, 0.38, 1.56), glassMat);
-  sideGlass.position.set(0, 1.14, -0.18);
-  g.add(sideGlass);
-
-  const fBumper = new THREE.Mesh(new THREE.BoxGeometry(1.82, 0.18, 0.2), trimMat);
-  fBumper.position.set(0, 0.4, 2.0);
-  g.add(fBumper);
-  const rBumper = new THREE.Mesh(new THREE.BoxGeometry(1.82, 0.18, 0.2), trimMat);
-  rBumper.position.set(0, 0.4, -2.0);
-  g.add(rBumper);
-
-  const wheelGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.24, 14);
-  const hubGeo = new THREE.CylinderGeometry(0.16, 0.16, 0.26, 10);
-  for (const [wx, wz] of [
-    [-0.86, 1.22],
-    [0.86, 1.22],
-    [-0.86, -1.22],
-    [0.86, -1.22],
-  ]) {
-    const tire = new THREE.Mesh(wheelGeo, tireMat);
-    tire.rotation.z = Math.PI / 2;
-    tire.position.set(wx, 0.32, wz);
-    tire.castShadow = true;
-    g.add(tire);
-    const hub = new THREE.Mesh(hubGeo, trimMat);
-    hub.rotation.z = Math.PI / 2;
-    hub.position.set(wx, 0.32, wz);
-    g.add(hub);
-  }
-
-  const hlMat = new THREE.MeshStandardMaterial({
-    color: '#ffefcc',
-    emissive: '#ffd58a',
-    emissiveIntensity: car.isYellowHero ? 1.85 : 0.75,
-    roughness: 0.18,
-  });
-  const tlMat = new THREE.MeshStandardMaterial({
-    color: '#d94545',
-    emissive: '#a62626',
-    emissiveIntensity: 0.85,
-    roughness: 0.25,
-  });
-  for (const sx of [-0.58, 0.58]) {
-    const hl = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.16, 0.08), hlMat);
-    hl.position.set(sx, 0.68, 1.98);
-    g.add(hl);
-    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.15, 0.08), tlMat);
-    tl.position.set(sx, 0.68, -1.98);
-    g.add(tl);
-  }
-
-  if (car.isYellowHero) {
-    const wreath = new THREE.Mesh(
-      new THREE.TorusGeometry(0.22, 0.055, 8, 16),
-      new THREE.MeshStandardMaterial({ color: '#1e4d39', roughness: 0.85 })
-    );
-    wreath.position.set(0, 0.65, 2.02);
-    g.add(wreath);
-    const bow = new THREE.Mesh(
-      new THREE.BoxGeometry(0.16, 0.11, 0.06),
-      new THREE.MeshStandardMaterial({ color: '#c43238', roughness: 0.5 })
-    );
-    bow.position.set(0, 0.85, 2.06);
-    g.add(bow);
-
-    const glow = new THREE.PointLight('#ffe09e', 1.3, 9, 1.6);
-    glow.position.set(0, 1.8, 2.2);
-    g.add(glow);
-  }
-
-  return g;
+function makeParkedCar(car: (typeof PARKED_CARS)[number], colliderIndex: number): CarRig {
+  return makeRetroEuropeanCar(car, colliderIndex);
 }
 
 function makeHouse(
@@ -1104,16 +1002,139 @@ function makeHouse(
     addWindow(sx * (w * 0.31), 1.82, d / 2 + 0.02, 1.15, 1.25, 0);
     if (bodyH > 4.1) addWindow(sx * (w * 0.28), 3.65, d / 2 + 0.02, 0.96, 1.05, 0);
     addWindow(sx * (w / 2 + 0.02), 2.1, 0, 1.05, 1.15, sx * (Math.PI / 2));
+
+    // Charming flower boxes beneath front windows on cottages & townhouses!
+    if (house.style === 'cottage' || house.style === 'brick' || house.style === 'colonial') {
+      const fBox = new THREE.Mesh(
+        new THREE.BoxGeometry(1.18, 0.2, 0.26),
+        new THREE.MeshStandardMaterial({ color: '#6b4730', roughness: 0.86 })
+      );
+      fBox.position.set(sx * (w * 0.31), 1.08, d / 2 + 0.22);
+      g.add(fBox);
+      for (let fi = -1; fi <= 1; fi++) {
+        const bl = new THREE.Mesh(
+          new THREE.SphereGeometry(0.11, 6, 6),
+          new THREE.MeshStandardMaterial({ color: ['#f06aab', '#ff9b42', '#e8d464'][(fi + 1) % 3] })
+        );
+        bl.position.set(sx * (w * 0.31) + fi * 0.32, 1.22, d / 2 + 0.22);
+        g.add(bl);
+      }
+    }
   }
 
-  // Front walkway
+  // ---- Distinct Structural Architectural Archetypes (NOT mere recolors!) ----
+  const archWoodMat = new THREE.MeshStandardMaterial({ color: '#5c3c28', roughness: 0.8 });
+  const archStoneMat = new THREE.MeshStandardMaterial({ color: '#5f6778', roughness: 0.88 });
+  if (house.style === 'colonial') {
+    // 2nd-floor projecting family balcony with wooden balustrade railing!
+    const balDeck = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.16, 1.35), archWoodMat);
+    balDeck.position.set(0, 3.12, d / 2 + 0.68);
+    balDeck.castShadow = true;
+    g.add(balDeck);
+    const balRail = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.08, 0.08), trimMat);
+    balRail.position.set(0, 3.92, d / 2 + 1.3);
+    g.add(balRail);
+    for (let bx = -1.65; bx <= 1.65; bx += 0.55) {
+      const sp = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.78, 0.06), trimMat);
+      sp.position.set(bx, 3.52, d / 2 + 1.3);
+      g.add(sp);
+    }
+  } else if (house.style === 'brick') {
+    // European Townhouse wrought-iron Juliet balcony + steep upper gable dormer!
+    const julRail = new THREE.Mesh(
+      new THREE.BoxGeometry(2.6, 0.58, 0.18),
+      new THREE.MeshStandardMaterial({ color: '#222636', metalness: 0.72, roughness: 0.4 })
+    );
+    julRail.position.set(0, 3.45, d / 2 + 0.28);
+    g.add(julRail);
+    const dormer = new THREE.Mesh(new THREE.BoxGeometry(2.4, 1.4, 1.6), wallMat);
+    dormer.position.set(0, eaveY + 1.05, d / 4);
+    g.add(dormer);
+    const dRoof = new THREE.Mesh(new THREE.ConeGeometry(1.9, 1.1, 4), roofMat);
+    dRoof.rotation.y = Math.PI / 4;
+    dRoof.position.set(0, eaveY + 2.15, d / 4);
+    g.add(dRoof);
+  } else if (house.style === 'victorian') {
+    // Corner octagonal turret bay tower rising prominently above the roofline!
+    const turret = new THREE.Mesh(new THREE.CylinderGeometry(1.42, 1.48, bodyH + 1.8, 8), wallMat);
+    turret.position.set(w / 2 - 0.55, (bodyH + 1.8) / 2 + 0.4, d / 2 - 0.55);
+    turret.castShadow = true;
+    g.add(turret);
+    const spire = new THREE.Mesh(new THREE.ConeGeometry(1.78, 2.8, 8), roofMat);
+    spire.position.set(w / 2 - 0.55, bodyH + 3.4, d / 2 - 0.55);
+    g.add(spire);
+  } else if (house.style === 'aframe') {
+    // Iconic soaring triangular upper loft glass glowing through steep A-frame pitch!
+    const loftGlass = new THREE.Mesh(new THREE.ConeGeometry(2.0, 2.4, 3), windowGlowMat);
+    loftGlass.scale.set(1.2, 1.0, 0.14);
+    loftGlass.position.set(0, eaveY + 1.0, d / 2 + 0.08);
+    g.add(loftGlass);
+    // Steep side ski-chalet roof wings hugging the exact house body collider
+    for (const sx of [-1, 1]) {
+      const wing = new THREE.Mesh(new THREE.BoxGeometry(0.24, bodyH + 1.4, d + 0.4), roofMat);
+      wing.position.set(sx * (w / 2 + 0.12), bodyH * 0.56, 0);
+      wing.rotation.z = sx * 0.22;
+      g.add(wing);
+    }
+  } else if (house.style === 'cabin' || house.style === 'stone') {
+    // Rustic side firewood lean-to extension + stacked split logs!
+    const shedRoof = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.16, d * 0.62), roofMat);
+    shedRoof.position.set(-w / 2 - 0.9, 2.35, -0.4);
+    shedRoof.rotation.z = 0.25;
+    g.add(shedRoof);
+    const logStack = new THREE.Mesh(
+      new THREE.BoxGeometry(1.4, 1.15, d * 0.52),
+      new THREE.MeshStandardMaterial({ color: '#70492e', roughness: 0.95 })
+    );
+    logStack.position.set(-w / 2 - 0.72, 0.58, -0.4);
+    g.add(logStack);
+  }
+
+  // Low front stone/timber garden fence framing residential yards!
+  for (const sx of [-1, 1]) {
+    const fRail = new THREE.Mesh(new THREE.BoxGeometry(w * 0.34, 0.52, 0.14), archStoneMat);
+    fRail.position.set(sx * (w * 0.34), 0.26, d / 2 + 4.05);
+    g.add(fRail);
+    const fCap = new THREE.Mesh(new THREE.BoxGeometry(w * 0.36, 0.1, 0.2), snowRoofMat);
+    fCap.position.set(sx * (w * 0.34), 0.56, d / 2 + 4.05);
+    g.add(fCap);
+  }
+
+  // Front walkway extending cleanly flush to sidewalk for Player's Home (#2) & houses!
+  const walkLen = house.isPlayerHome ? 8.4 : 3.6;
   const walkway = new THREE.Mesh(
-    new THREE.BoxGeometry(1.75, 0.06, 3.6),
+    new THREE.BoxGeometry(1.75, 0.06, walkLen),
     new THREE.MeshStandardMaterial({ color: '#788090', roughness: 0.9 })
   );
-  walkway.position.set(0, 0.03, d / 2 + 3.2);
+  walkway.position.set(0, 0.03, d / 2 + 1.4 + walkLen / 2);
   walkway.receiveShadow = true;
   g.add(walkway);
+
+  // Extra cozy landscaped garden border & warm pathway bollard lights for Player Home (#2)!
+  if (house.isPlayerHome) {
+    const bollardMat = new THREE.MeshStandardMaterial({ color: '#222634', metalness: 0.72, roughness: 0.42 });
+    const glowMat = new THREE.MeshStandardMaterial({ color: '#ffdf9c', emissive: '#ffbc62', emissiveIntensity: 1.9 });
+    for (const sx of [-1.2, 1.2]) {
+      for (const bz of [d / 2 + 3.2, d / 2 + 5.8]) {
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.075, 0.62, 8), bollardMat);
+        post.position.set(sx, 0.31, bz);
+        g.add(post);
+        const bulb = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 0.14, 8), glowMat);
+        bulb.position.set(sx, 0.66, bz);
+        g.add(bulb);
+        const cap = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.09, 10), bollardMat);
+        cap.position.set(sx, 0.76, bz);
+        g.add(cap);
+      }
+    }
+    // Side garden hedges wrapping left & right edges of #2 front lawn
+    const hedgeMat = new THREE.MeshStandardMaterial({ color: '#21543d', roughness: 0.88 });
+    for (const sx of [-1, 1]) {
+      const sideH = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.56, 5.2), hedgeMat);
+      sideH.position.set(sx * (w / 2 + 1.2), 0.28, d / 2 + 1.8);
+      g.add(sideH);
+    }
+  }
 
   const treeSide = idx % 2 === 0 ? 1 : -1;
   const localTreeX = treeSide * (w * 0.34);
@@ -1155,12 +1176,18 @@ function makeHouse(
   g.add(mbBox);
 
   if (house.landmark === 'snowmen') {
+    // Placed cleanly on #22's side snowy lawn (never on sidewalk!) WITH solid colliders!
     const sm1 = makeSnowman(0.95, '#b83238');
-    sm1.position.set(-2.2, 0, d / 2 + 2.55);
+    sm1.position.set(-w / 2 - 1.35, 0, d / 2 - 0.8);
     g.add(sm1);
+    const wp1 = houseLocalToWorld(house, -w / 2 - 1.35, d / 2 - 0.8);
+    circleColliders.push({ x: wp1.x, z: wp1.z, radius: 0.68, tag: 'snowman_22_a' });
+
     const sm2 = makeSnowman(0.68, '#2d6a57');
-    sm2.position.set(-1.15, 0, d / 2 + 3.1);
+    sm2.position.set(-w / 2 - 2.25, 0, d / 2 + 0.15);
     g.add(sm2);
+    const wp2 = houseLocalToWorld(house, -w / 2 - 2.25, d / 2 + 0.15);
+    circleColliders.push({ x: wp2.x, z: wp2.z, radius: 0.52, tag: 'snowman_22_b' });
   }
 
   if (house.landmark === 'candyArch') {
@@ -1188,8 +1215,32 @@ function makeHouse(
   return g;
 }
 
+function makeWasteBin(): THREE.Group {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.21, 0.18, 0.62, 10),
+    new THREE.MeshStandardMaterial({ color: '#264f3e', roughness: 0.58, metalness: 0.35 })
+  );
+  body.position.y = 0.31;
+  body.castShadow = true;
+  g.add(body);
+  const rim = new THREE.Mesh(
+    new THREE.TorusGeometry(0.21, 0.032, 6, 12),
+    new THREE.MeshStandardMaterial({ color: '#1b1f29', metalness: 0.72, roughness: 0.4 })
+  );
+  rim.rotation.x = Math.PI / 2;
+  rim.position.y = 0.62;
+  g.add(rim);
+  return g;
+}
+
 /**
- * Frozen Wishing Pond in Southwest Corner Park — reflective ice, dock, lanterns & bench!
+ * Completely Redesigned Wishing Pond Park (SW District):
+ * - Organic curved natural shoreline (NOT a bare circle!) with dark pond bed & calm reflective water
+ * - Shoreline boulders, cattails/reeds & lily pads
+ * - Continuous circular cobblestone promenade path + arched wooden entrance gate (east side)
+ * - Continuous wooden post-and-rail garden barricade + layered perimeter planting beds
+ * - 3 benches facing the water, classic park lamps, waste bins & grounded wooden viewing deck!
  */
 function buildFrozenPond(
   scene: THREE.Scene,
@@ -1199,25 +1250,56 @@ function buildFrozenPond(
   const g = new THREE.Group();
   g.position.set(POND_POS.x, 0, POND_POS.z);
 
-  // Subtle snow bank rim
-  const bank = new THREE.Mesh(
-    new THREE.TorusGeometry(5.6, 0.44, 10, 36),
-    new THREE.MeshStandardMaterial({ color: '#c8d6e8', roughness: 0.92 })
-  );
-  bank.rotation.x = Math.PI / 2;
-  bank.scale.set(1.06, 0.94, 0.36);
-  bank.position.y = 0.06;
-  bank.receiveShadow = true;
-  g.add(bank);
+  const woodMat = new THREE.MeshStandardMaterial({ color: '#6b472e', roughness: 0.84 });
+  const ironMat = new THREE.MeshStandardMaterial({ color: '#202634', roughness: 0.48, metalness: 0.72 });
+  const stoneMat = new THREE.MeshStandardMaterial({ color: '#5c6578', roughness: 0.9 });
+  const cobbleMat = new THREE.MeshStandardMaterial({
+    color: '#7a8296',
+    roughness: 0.86,
+  });
+  const shrubMat = new THREE.MeshStandardMaterial({ color: '#225840', roughness: 0.88 });
+  const reedMat = new THREE.MeshStandardMaterial({ color: '#4d6b44', roughness: 0.88 });
+  const lilyMat = new THREE.MeshStandardMaterial({ color: '#39734c', roughness: 0.72 });
 
-  // Reflective frosted-ice GLSL shader (twilight sky fresnel, subtle crack veins & star glint!)
+  // Natural multi-lobe curved shoreline shape
+  const makeOrganicShape = (scaleFactor: number) => {
+    const s = new THREE.Shape();
+    const pts = 40;
+    for (let i = 0; i <= pts; i++) {
+      const a = (i / pts) * Math.PI * 2;
+      const lobe = 1.0 + 0.1 * Math.sin(a * 3.0 + 0.4) + 0.06 * Math.cos(a * 2.0 - 0.6);
+      const x = Math.cos(a) * 5.2 * lobe * scaleFactor;
+      const y = Math.sin(a) * 4.5 * lobe * scaleFactor;
+      if (i === 0) s.moveTo(x, y);
+      else s.lineTo(x, y);
+    }
+    return s;
+  };
+
+  // Continuous circular cobblestone park promenade path (r = 6.9..9.1m)
+  const prom = new THREE.Mesh(new THREE.RingGeometry(6.9, 9.15, 48), cobbleMat);
+  prom.rotation.x = -Math.PI / 2;
+  prom.position.y = 0.04;
+  prom.receiveShadow = true;
+  g.add(prom);
+
+  // Dark submerged pond bed underneath water (guarantees zero snow bleed-through!)
+  const bed = new THREE.Mesh(
+    new THREE.ShapeGeometry(makeOrganicShape(1.0)),
+    new THREE.MeshStandardMaterial({ color: '#112233', roughness: 0.96 })
+  );
+  bed.rotation.x = -Math.PI / 2;
+  bed.position.y = 0.03;
+  g.add(bed);
+
+  // Calm realistic twilight pond water shader (NO bright white glare blob!)
   const iceShaderMat = new THREE.ShaderMaterial({
     uniforms: {
       uTime: { value: 0 },
-      uCenterColor: { value: new THREE.Color('#27476e') },
-      uEdgeColor: { value: new THREE.Color('#5f87b0') },
-      uGlowColor: { value: new THREE.Color('#ffcf86') },
-      uMoonColor: { value: new THREE.Color('#d8e8ff') },
+      uCenterColor: { value: new THREE.Color('#163654') },
+      uEdgeColor: { value: new THREE.Color('#2c627a') },
+      uGlowColor: { value: new THREE.Color('#ffbe6b') },
+      uMoonColor: { value: new THREE.Color('#b6d4f5') },
     },
     vertexShader: `
       varying vec2 vUv;
@@ -1252,83 +1334,201 @@ function buildFrozenPond(
         );
       }
       void main() {
-        vec2 centered = vUv * 2.0 - 1.0;
-        float dist = length(centered);
-        float n = noise(centered * 5.0) * 0.65 + noise(centered * 13.0) * 0.35;
-        vec3 col = mix(uCenterColor, uEdgeColor, smoothstep(0.18, 0.98, dist + (n - 0.5) * 0.16));
+        vec2 local = vWorldPos.xz - vec2(-50.0, 48.0);
+        float dist = length(local / vec2(5.2, 4.5));
+        float w1 = noise(local * 0.9 + vec2(uTime * 0.18, -uTime * 0.12));
+        float w2 = noise(local * 2.1 + vec2(-uTime * 0.24, uTime * 0.16));
+        float ripple = w1 * 0.6 + w2 * 0.4;
 
-        // Subtle crystalline frost veins
-        float vein = smoothstep(0.47, 0.5, abs(noise(centered * 7.5 + 1.3) - 0.5));
-        col += vec3(0.16, 0.22, 0.30) * (1.0 - vein) * 0.45;
+        vec3 col = mix(uCenterColor, uEdgeColor, smoothstep(0.18, 0.95, dist + (ripple - 0.5) * 0.14));
 
-        // Soft moon specular glint drifting gently with view/time
-        vec2 moonSpot = vec2(0.32 + sin(uTime * 0.35) * 0.04, -0.28);
-        float spec = exp(-dot(centered - moonSpot, centered - moonSpot) * 14.0);
-        col += uMoonColor * spec * 0.38;
+        // Gentle concentric ring ripple around dock
+        float ring = sin(length(local - vec2(4.2, -1.6)) * 5.2 - uTime * 2.4) * 0.5 + 0.5;
+        col += vec3(0.12, 0.22, 0.28) * ring * exp(-length(local - vec2(4.2, -1.6)) * 0.45) * 0.4;
 
-        // Warm dock lantern reflection pool on eastern edge
-        vec2 lampSpot = vec2(0.68, -0.26);
-        float lRefl = exp(-dot(centered - lampSpot, centered - lampSpot) * 9.0);
-        col += uGlowColor * lRefl * (0.34 + 0.05 * sin(uTime * 2.2));
-
-        // Faint frost shimmer near edges
-        float sparkle = pow(noise(centered * 32.0 + uTime * 0.12), 14.0);
-        col += vec3(0.9, 0.95, 1.0) * sparkle * 0.35;
+        // Subtle sky shimmer & warm dock lantern reflection
+        float shimmer = smoothstep(0.62, 0.88, ripple);
+        col += uMoonColor * shimmer * 0.16;
+        vec2 lampSpot = vec2(4.0, -1.7);
+        float lRefl = exp(-dot(local - lampSpot, local - lampSpot) * 0.28);
+        col += uGlowColor * lRefl * (0.28 + 0.05 * sin(uTime * 2.0));
 
         gl_FragColor = vec4(col, 1.0);
       }
     `,
   });
 
-  const ice = new THREE.Mesh(new THREE.CircleGeometry(5.45, 42), iceShaderMat);
-  ice.rotation.x = -Math.PI / 2;
-  ice.scale.set(1.06, 0.94, 1);
-  ice.position.y = 0.05;
-  ice.receiveShadow = true;
-  g.add(ice);
+  const water = new THREE.Mesh(new THREE.ShapeGeometry(makeOrganicShape(1.0)), iceShaderMat);
+  water.rotation.x = -Math.PI / 2;
+  water.position.y = 0.085;
+  g.add(water);
 
-  // Wooden viewing dock cleanly elevated ABOVE the snow torus rim (zero diagonal clipping!)
-  const dockMat = new THREE.MeshStandardMaterial({ color: '#61422e', roughness: 0.86 });
-  const dock = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.2, 2.2), dockMat);
-  dock.position.set(5.85, 0.34, -2.1);
+  // Shoreline boulders, reeds, lily pads & layered garden border around organic perimeter
+  const flowerCols = ['#f06aab', '#ff9b42', '#e8d464', '#5be0cc'];
+  for (let i = 0; i < 24; i++) {
+    const a = (i / 24) * Math.PI * 2;
+    const lobe = 1.0 + 0.1 * Math.sin(a * 3.0 + 0.4) + 0.06 * Math.cos(a * 2.0 - 0.6);
+    const sx = Math.cos(a) * 5.35 * lobe;
+    const sz = -Math.sin(a) * 4.65 * lobe;
+    // Skip right on the viewing dock entrance
+    if (sx > 3.5 && Math.abs(sz + 1.8) < 1.9) continue;
+
+    const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.32 + (i % 3) * 0.11, 0), stoneMat);
+    rock.scale.set(1.2, 0.58, 1.0);
+    rock.position.set(sx, 0.14, sz);
+    g.add(rock);
+
+    if (i % 3 === 0) {
+      for (let r = 0; r < 4; r++) {
+        const blade = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.025, 0.65 + (r % 2) * 0.25, 5), reedMat);
+        blade.position.set(sx + (r - 1.5) * 0.15, 0.34, sz + ((r % 2) - 0.5) * 0.12);
+        blade.rotation.z = (r - 1.5) * 0.08;
+        g.add(blade);
+      }
+    }
+    if (i % 4 === 0) {
+      const pad = new THREE.Mesh(new THREE.CircleGeometry(0.34, 12, 0.25, Math.PI * 1.85), lilyMat);
+      pad.rotation.x = -Math.PI / 2;
+      pad.position.set(sx * 0.78, 0.095, sz * 0.78);
+      g.add(pad);
+    }
+  }
+
+  // Continuous outer wooden post-and-rail garden barricade (opening at East entrance gate!)
+  const fenceSegs = 28;
+  for (let i = 0; i < fenceSegs; i++) {
+    const a1 = (i / fenceSegs) * Math.PI * 2;
+    const a2 = ((i + 1) / fenceSegs) * Math.PI * 2;
+    const am = (a1 + a2) / 2;
+    const r = 9.55;
+    // Leave clean wide entrance gate on East side facing Pine Street (angle ~ 0)
+    if (Math.abs(Math.sin(am)) < 0.28 && Math.cos(am) > 0.8) continue;
+    const x1 = Math.cos(a1) * r;
+    const z1 = Math.sin(a1) * r;
+    const x2 = Math.cos(a2) * r;
+    const z2 = Math.sin(a2) * r;
+    const len = Math.hypot(x2 - x1, z2 - z1);
+    const rot = Math.atan2(x2 - x1, z2 - z1);
+
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.92, 0.16), woodMat);
+    post.position.set(x1, 0.46, z1);
+    g.add(post);
+    const rTop = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.08, len + 0.04), woodMat);
+    rTop.position.set((x1 + x2) / 2, 0.78, (z1 + z2) / 2);
+    rTop.rotation.y = rot;
+    g.add(rTop);
+    const rLow = rTop.clone();
+    rLow.position.y = 0.42;
+    g.add(rLow);
+    circleColliders.push({
+      x: POND_POS.x + Math.cos(am) * r,
+      z: POND_POS.z + Math.sin(am) * r,
+      radius: 0.65,
+      tag: 'pond_fence',
+    });
+
+    // Layered shrubs & blooms nestled inside the wooden garden border!
+    if (i % 2 === 0) {
+      const fx = Math.cos(am) * 10.1;
+      const fz = Math.sin(am) * 10.1;
+      const bush = new THREE.Mesh(new THREE.IcosahedronGeometry(0.42, 0), shrubMat);
+      bush.scale.set(1.2, 0.72, 1.2);
+      bush.position.set(fx, 0.26, fz);
+      g.add(bush);
+      const bloom = new THREE.Mesh(
+        new THREE.SphereGeometry(0.14, 6, 6),
+        new THREE.MeshStandardMaterial({ color: flowerCols[i % flowerCols.length] })
+      );
+      bloom.position.set(fx, 0.52, fz);
+      g.add(bloom);
+    }
+  }
+
+  // Grand arched wooden Park Entrance Gate on East side connecting straight to Pine Street!
+  for (const gz of [-2.4, 2.4]) {
+    const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.32, 2.85, 0.32), woodMat);
+    pillar.position.set(9.55, 1.42, gz);
+    g.add(pillar);
+    const lantern = new THREE.Mesh(
+      new THREE.SphereGeometry(0.14, 8, 8),
+      new THREE.MeshStandardMaterial({ color: '#ffe4a8', emissive: '#ffbe66', emissiveIntensity: 1.9 })
+    );
+    lantern.position.set(9.55, 2.98, gz);
+    g.add(lantern);
+  }
+  const archBeam = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.26, 5.2), woodMat);
+  archBeam.position.set(9.55, 2.75, 0);
+  g.add(archBeam);
+  // Paved entry connector from park gate straight to Pine Street sidewalk
+  const entryWalk = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.05, 3.2), cobbleMat);
+  entryWalk.position.set(11.4, 0.025, 0);
+  entryWalk.receiveShadow = true;
+  g.add(entryWalk);
+
+  // 3 Wooden Park Benches facing the pond + waste bins!
+  for (const ang of [Math.PI * 0.55, Math.PI * 1.15, -Math.PI * 0.48]) {
+    const bench = new THREE.Group();
+    bench.position.set(Math.cos(ang) * 8.15, 0.04, Math.sin(ang) * 8.15);
+    bench.rotation.y = -ang - Math.PI / 2;
+    const seat = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.1, 0.52), woodMat);
+    seat.position.y = 0.44;
+    bench.add(seat);
+    const back = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.46, 0.08), woodMat);
+    back.position.set(0, 0.78, -0.22);
+    back.rotation.x = -0.12;
+    bench.add(back);
+    for (const sx of [-0.7, 0.7]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.44, 0.46), ironMat);
+      leg.position.set(sx, 0.22, 0);
+      bench.add(leg);
+    }
+    g.add(bench);
+    circleColliders.push({
+      x: POND_POS.x + Math.cos(ang) * 8.15,
+      z: POND_POS.z + Math.sin(ang) * 8.15,
+      radius: 1.05,
+      tag: 'pond_bench',
+    });
+  }
+  const pondBin = makeWasteBin();
+  pondBin.position.set(8.3, 0.04, 2.8);
+  g.add(pondBin);
+
+  // Grounded Wooden Viewing Deck on stout pilings with wooden safety railings
+  const dock = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.24, 2.6), woodMat);
+  dock.position.set(5.85, 0.24, -1.9);
   dock.castShadow = true;
   dock.receiveShadow = true;
   g.add(dock);
-  // Corner wooden pilings down to ground
   for (const [px, pz] of [
-    [4.65, -3.0],
-    [4.65, -1.2],
-    [7.05, -3.0],
-    [7.05, -1.2],
+    [4.45, -3.05], [4.45, -0.75], [7.25, -3.05], [7.25, -0.75],
   ]) {
-    const pile = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.1, 0.36, 8), dockMat);
-    pile.position.set(px, 0.18, pz);
+    const pile = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.11, 0.56, 8), woodMat);
+    pile.position.set(px, 0.2, pz);
     g.add(pile);
   }
-
-  for (const lz of [-3.02, -1.18]) {
-    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 1.45, 8), dockMat);
-    post.position.set(6.9, 1.05, lz);
+  for (const lz of [-3.12, -0.68]) {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 1.48, 8), woodMat);
+    post.position.set(7.1, 1.04, lz);
     g.add(post);
-    const lMat = new THREE.MeshStandardMaterial({
-      color: '#ffdf9c',
-      emissive: '#ffbc62',
-      emissiveIntensity: 1.85,
-    });
+    const lMat = new THREE.MeshStandardMaterial({ color: '#ffdf9c', emissive: '#ffbc62', emissiveIntensity: 1.85 });
     const lantern = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 10), lMat);
-    lantern.position.set(6.9, 1.82, lz);
+    lantern.position.set(7.1, 1.86, lz);
     g.add(lantern);
     twinkles.push({ material: lMat, phase: lz, baseIntensity: 1.7, speed: 1.4 });
+    const sideRail = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.08, 0.08), woodMat);
+    sideRail.position.set(5.85, 0.92, lz);
+    g.add(sideRail);
   }
 
-  const pondLight = new THREE.PointLight('#ffca80', 1.7, 16, 1.5);
-  pondLight.position.set(4.5, 2.5, -1.8);
+  const pondLight = new THREE.PointLight('#ffca80', 1.8, 18, 1.45);
+  pondLight.position.set(4.5, 2.7, -1.8);
   g.add(pondLight);
 
   scene.add(g);
-  circleColliders.push({ x: POND_POS.x, z: POND_POS.z, radius: 6.05, tag: 'frozen_pond' });
-  circleColliders.push({ x: POND_POS.x + 6.9, z: POND_POS.z - 3.02, radius: 0.35, tag: 'pond_lantern' });
-  circleColliders.push({ x: POND_POS.x + 6.9, z: POND_POS.z - 1.18, radius: 0.35, tag: 'pond_lantern' });
+  circleColliders.push({ x: POND_POS.x, z: POND_POS.z, radius: 5.95, tag: 'frozen_pond' });
+  circleColliders.push({ x: POND_POS.x + 7.1, z: POND_POS.z - 3.12, radius: 0.35, tag: 'pond_lantern' });
+  circleColliders.push({ x: POND_POS.x + 7.1, z: POND_POS.z - 0.68, radius: 0.35, tag: 'pond_lantern' });
 
   return iceShaderMat;
 }
@@ -1388,10 +1588,10 @@ function buildCarolGazebo(
   roof.castShadow = true;
   g.add(roof);
   const roofSnow = new THREE.Mesh(
-    new THREE.ConeGeometry(3.8, 1.1, 8),
+    new THREE.ConeGeometry(3.8, 1.05, 8),
     new THREE.MeshStandardMaterial({ color: '#cfdceb', roughness: 0.92 })
   );
-  roofSnow.position.y = 4.55;
+  roofSnow.position.y = 4.35;
   g.add(roofSnow);
 
   // Small hot cocoa cart inside gazebo
@@ -1419,51 +1619,230 @@ function buildCarolGazebo(
 /**
  * Festive Wishing Well & Snowman Corner in SE Park
  */
-function buildWishingWellPark(scene: THREE.Scene, colliders: ColliderBox[], twinkles: TwinkleEntry[]) {
+function buildWishingWellPark(
+  scene: THREE.Scene,
+  colliders: ColliderBox[],
+  circleColliders: CircleCollider[],
+  twinkles: TwinkleEntry[]
+) {
   const g = new THREE.Group();
   g.position.set(WELL_POS.x, 0, WELL_POS.z);
 
-  const base = new THREE.Mesh(
-    new THREE.CylinderGeometry(1.15, 1.25, 0.9, 12),
-    new THREE.MeshStandardMaterial({ color: '#6b7380', roughness: 0.9 })
-  );
-  base.position.y = 0.45;
+  const timberMat = new THREE.MeshStandardMaterial({ color: '#6b4730', roughness: 0.86 });
+  const ironMat = new THREE.MeshStandardMaterial({ color: '#222634', metalness: 0.72, roughness: 0.42 });
+  const stoneMat = new THREE.MeshStandardMaterial({ color: '#6b7380', roughness: 0.9 });
+  const cobbleMat = new THREE.MeshStandardMaterial({
+    color: '#7a8296',
+    roughness: 0.86,
+  });
+
+  // Landscaped polygonal cobblestone courtyard plaza + continuous low stone/timber border!
+  const courtyard = new THREE.Mesh(new THREE.CylinderGeometry(5.2, 5.4, 0.08, 16), cobbleMat);
+  courtyard.position.y = 0.04;
+  courtyard.receiveShadow = true;
+  g.add(courtyard);
+
+  const borderRing = new THREE.Mesh(new THREE.TorusGeometry(5.2, 0.16, 8, 32), timberMat);
+  borderRing.rotation.x = Math.PI / 2;
+  borderRing.position.y = 0.12;
+  g.add(borderRing);
+
+  // Layered shrubs, seasonal yellow/purple/pink flowers & warm garden bollard lights!
+  const flowerCols = ['#f06aab', '#ff9b42', '#f2cf68', '#a878e6'];
+  for (let i = 0; i < 18; i++) {
+    const a = (i / 18) * Math.PI * 2;
+    // Leave wide front entrance path facing West toward Lantern Road!
+    if (Math.cos(a) < -0.78 && Math.abs(Math.sin(a)) < 0.42) continue;
+    const fx = Math.cos(a) * 4.8;
+    const fz = Math.sin(a) * 4.8;
+    const shrub = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(0.32, 0),
+      new THREE.MeshStandardMaterial({ color: '#225840', roughness: 0.86 })
+    );
+    shrub.scale.set(1.2, 0.72, 1.2);
+    shrub.position.set(fx, 0.2, fz);
+    g.add(shrub);
+    const bloom = new THREE.Mesh(
+      new THREE.SphereGeometry(0.11, 6, 6),
+      new THREE.MeshStandardMaterial({
+        color: flowerCols[i % flowerCols.length],
+        emissive: flowerCols[i % flowerCols.length],
+        emissiveIntensity: 0.25,
+      })
+    );
+    bloom.position.set(fx, 0.42, fz);
+    g.add(bloom);
+  }
+  // 4 warm low-height garden bollard lights around the courtyard edge
+  const bollardGlow = new THREE.MeshStandardMaterial({ color: '#ffe4a8', emissive: '#ffbc62', emissiveIntensity: 1.9 });
+  for (const a of [0.55, 2.2, 3.85, 5.4]) {
+    const bx = Math.cos(a) * 4.25;
+    const bz = Math.sin(a) * 4.25;
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.075, 0.62, 8), ironMat);
+    post.position.set(bx, 0.35, bz);
+    g.add(post);
+    const bulb = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 0.14, 8), bollardGlow);
+    bulb.position.set(bx, 0.7, bz);
+    g.add(bulb);
+    const cap = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.09, 10), ironMat);
+    cap.position.set(bx, 0.8, bz);
+    g.add(cap);
+  }
+
+  // ---- Detailed Traditional Stone Town Well with Windlass, Rope, Crank & Bucket! ----
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(1.18, 1.28, 0.92, 16), stoneMat);
+  base.position.y = 0.5;
   base.castShadow = true;
   g.add(base);
-  const postMat = new THREE.MeshStandardMaterial({ color: '#5c3b28', roughness: 0.85 });
-  for (const sx of [-0.95, 0.95]) {
-    const p = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.65, 0.14), postMat);
-    p.position.set(sx, 1.72, 0);
+  // Thick overhanging stone rim ring + dark deep interior opening
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(1.15, 0.18, 10, 20), stoneMat);
+  rim.rotation.x = Math.PI / 2;
+  rim.position.y = 0.98;
+  g.add(rim);
+  const shaft = new THREE.Mesh(
+    new THREE.CircleGeometry(0.96, 16),
+    new THREE.MeshBasicMaterial({ color: '#090e18' })
+  );
+  shaft.rotation.x = -Math.PI / 2;
+  shaft.position.y = 0.96;
+  g.add(shaft);
+
+  // Two vertical wooden support pillars + horizontal crossbeam
+  for (const sx of [-1.05, 1.05]) {
+    const p = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.78, 0.16), timberMat);
+    p.position.set(sx, 1.84, 0);
+    p.castShadow = true;
     g.add(p);
   }
+  const cross = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.16, 0.18), timberMat);
+  cross.position.set(0, 2.7, 0);
+  g.add(cross);
+
+  // Rotating wooden windlass drum + iron crank handle + rope + hanging bucket!
+  const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 1.85, 10), timberMat);
+  drum.rotation.z = Math.PI / 2;
+  drum.position.set(0, 1.72, 0);
+  g.add(drum);
+  const crank = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.42, 0.06), ironMat);
+  crank.position.set(1.18, 1.56, 0.12);
+  g.add(crank);
+  const rope = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.025, 0.025, 0.72, 6),
+    new THREE.MeshStandardMaterial({ color: '#c4ab7e', roughness: 0.92 })
+  );
+  rope.position.set(0, 1.36, 0);
+  g.add(rope);
+  const bucket = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.16, 0.34, 10), timberMat);
+  bucket.position.set(0, 1.08, 0);
+  g.add(bucket);
+
+  // Pitched shingle roof + snow cap + hanging glowing lantern!
   const roof = new THREE.Mesh(
-    new THREE.ConeGeometry(1.6, 0.95, 4),
+    new THREE.ConeGeometry(1.78, 1.05, 4),
     new THREE.MeshStandardMaterial({ color: '#39414f', roughness: 0.85 })
   );
   roof.rotation.y = Math.PI / 4;
-  roof.position.y = 2.9;
+  roof.position.y = 3.16;
+  roof.castShadow = true;
   g.add(roof);
+  const roofSnow = new THREE.Mesh(
+    new THREE.ConeGeometry(1.5, 0.55, 4),
+    new THREE.MeshStandardMaterial({ color: '#d0dceb', roughness: 0.94 })
+  );
+  roofSnow.rotation.y = Math.PI / 4;
+  roofSnow.position.y = 3.45;
+  g.add(roofSnow);
+
+  const lantern = new THREE.Mesh(
+    new THREE.SphereGeometry(0.14, 8, 8),
+    new THREE.MeshStandardMaterial({ color: '#ffe4a8', emissive: '#ffbc62', emissiveIntensity: 2.0 })
+  );
+  lantern.position.set(0, 2.52, 0.25);
+  g.add(lantern);
+
+  // Wooden seating bench + waste bin + wishing-well snowman (secret key sits beside him!)
+  const bench = new THREE.Group();
+  bench.position.set(2.85, 0.08, 1.85);
+  bench.rotation.y = -Math.PI * 0.65;
+  const seat = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.1, 0.5), timberMat);
+  seat.position.y = 0.44;
+  bench.add(seat);
+  const back = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.44, 0.08), timberMat);
+  back.position.set(0, 0.76, -0.2);
+  bench.add(back);
+  for (const sx of [-0.65, 0.65]) {
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.44, 0.44), ironMat);
+    leg.position.set(sx, 0.22, 0);
+    bench.add(leg);
+  }
+  g.add(bench);
+  const wellBin = makeWasteBin();
+  wellBin.position.set(-2.5, 0.08, -2.6);
+  g.add(wellBin);
 
   const sm = makeSnowman(0.9, '#c83b3f');
-  sm.position.set(-2.9, 0, 1.4);
+  sm.position.set(-2.9, 0.08, 1.4);
   g.add(sm);
-  const tree = makePineTree(0.95, true, twinkles, 9.2);
-  tree.position.set(2.4, 0, -2.1);
-  g.add(tree);
+  circleColliders.push({ x: WELL_POS.x - 2.9, z: WELL_POS.z + 1.4, radius: 0.65, tag: 'well_snowman' });
 
-  const l = new THREE.PointLight('#ffd08a', 1.5, 12, 1.6);
-  l.position.set(0, 2.1, 0);
+  const tree = makePineTree(0.95, true, twinkles, 9.2);
+  tree.position.set(2.4, 0.08, -2.1);
+  g.add(tree);
+  circleColliders.push({ x: WELL_POS.x + 2.4, z: WELL_POS.z - 2.1, radius: 0.85, tag: 'well_tree' });
+
+  const l = new THREE.PointLight('#ffd08a', 2.0, 16, 1.45);
+  l.position.set(0, 2.5, 0.3);
   g.add(l);
 
   scene.add(g);
-  addBoxCollider(colliders, WELL_POS.x, WELL_POS.z, 1.3, 1.3, 'wishing_well');
+  addBoxCollider(colliders, WELL_POS.x, WELL_POS.z, 1.32, 1.32, 'wishing_well');
+}
+
+/** Secret gleaming brass Car Key waiting beside the Wishing Well Snowman! */
+function makeCarKeyProp(): THREE.Group {
+  const g = new THREE.Group();
+  g.position.set(CAR_KEY_POS.x, 0.62, CAR_KEY_POS.z);
+
+  const goldMat = new THREE.MeshStandardMaterial({
+    color: '#ffe078',
+    emissive: '#ffb838',
+    emissiveIntensity: 1.55,
+    metalness: 0.85,
+    roughness: 0.2,
+  });
+  const head = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.045, 8, 16), goldMat);
+  head.position.set(-0.14, 0, 0);
+  g.add(head);
+  const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.055, 0.045), goldMat);
+  shaft.position.set(0.16, 0, 0);
+  g.add(shaft);
+  const tooth1 = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.12, 0.045), goldMat);
+  tooth1.position.set(0.24, -0.08, 0);
+  g.add(tooth1);
+  const tooth2 = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.09, 0.045), goldMat);
+  tooth2.position.set(0.32, -0.065, 0);
+  g.add(tooth2);
+
+  const sparkleRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.38, 0.018, 6, 22),
+    new THREE.MeshBasicMaterial({ color: '#ffd97a', transparent: true, opacity: 0.72 })
+  );
+  sparkleRing.rotation.x = Math.PI / 2;
+  sparkleRing.position.y = -0.3;
+  g.add(sparkleRing);
+
+  const keyLight = new THREE.PointLight('#ffd278', 1.2, 6, 1.8);
+  g.add(keyLight);
+
+  return g;
 }
 
 export function buildExteriorWorld(tex: TextureBundle): ExteriorWorld {
   const scene = new THREE.Scene();
   scene.environment = tex.envMap;
-  scene.environmentIntensity = 0.68;
-  scene.fog = new THREE.FogExp2('#17233a', 0.0082);
+  scene.environmentIntensity = 0.78;
+  // Velvety purple-indigo atmospheric haze matching Stylized 3D Urban Realism palette!
+  scene.fog = new THREE.FogExp2('#2e2554', 0.0056);
 
   const colliders: ColliderBox[] = [];
   const circleColliders: CircleCollider[] = [];
@@ -1479,15 +1858,16 @@ export function buildExteriorWorld(tex: TextureBundle): ExteriorWorld {
   const swayTrees: Array<{ group: THREE.Object3D; phase: number; amp: number }> = [];
   const chimneySources: THREE.Vector3[] = [];
 
-  // Twilight Sky Dome
-  const skyGeo = new THREE.SphereGeometry(160, 32, 20);
+  // Sky dome expanded cleanly around the 164m metro city + skyline towers
+  const skyGeo = new THREE.SphereGeometry(240, 32, 22);
   const skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
     uniforms: {
-      topColor: { value: new THREE.Color('#091124') },
-      midColor: { value: new THREE.Color('#162848') },
-      horizonColor: { value: new THREE.Color('#2c3f60') },
+      topColor: { value: new THREE.Color('#17172f') },
+      upperColor: { value: new THREE.Color('#29264f') },
+      midColor: { value: new THREE.Color('#493575') },
+      horizonColor: { value: new THREE.Color('#7560a8') },
     },
     vertexShader: `
       varying vec3 vWorldPos;
@@ -1499,13 +1879,15 @@ export function buildExteriorWorld(tex: TextureBundle): ExteriorWorld {
     `,
     fragmentShader: `
       uniform vec3 topColor;
+      uniform vec3 upperColor;
       uniform vec3 midColor;
       uniform vec3 horizonColor;
       varying vec3 vWorldPos;
       void main() {
         float h = clamp(normalize(vWorldPos).y, 0.0, 1.0);
-        vec3 col = mix(horizonColor, midColor, smoothstep(0.0, 0.28, h));
-        col = mix(col, topColor, smoothstep(0.28, 0.9, h));
+        vec3 col = mix(horizonColor, midColor, smoothstep(0.0, 0.22, h));
+        col = mix(col, upperColor, smoothstep(0.22, 0.52, h));
+        col = mix(col, topColor, smoothstep(0.52, 0.92, h));
         gl_FragColor = vec4(col, 1.0);
       }
     `,
@@ -1517,7 +1899,7 @@ export function buildExteriorWorld(tex: TextureBundle): ExteriorWorld {
   for (let i = 0; i < 240; i++) {
     const theta = Math.random() * Math.PI * 2;
     const phi = 0.14 + Math.random() * 1.15;
-    const r = 135;
+    const r = 190;
     starPos.push(
       Math.cos(theta) * Math.cos(phi) * r,
       Math.sin(phi) * r,
@@ -1534,37 +1916,38 @@ export function buildExteriorWorld(tex: TextureBundle): ExteriorWorld {
   );
 
   const moon = new THREE.Mesh(
-    new THREE.SphereGeometry(4.2, 20, 16),
+    new THREE.SphereGeometry(5.2, 20, 16),
     new THREE.MeshBasicMaterial({ color: '#e6effe', fog: false })
   );
-  moon.position.set(58, 52, -78);
+  moon.position.set(78, 68, -110);
   scene.add(moon);
 
-  // Balanced Lighting
-  scene.add(new THREE.HemisphereLight('#8eaad9', '#2b3446', 0.9));
+  // Stylized Urban Realism GI Lighting: Cool Indigo/Violet Sky vs Warm Amber/Orange Practical Spill!
+  scene.add(new THREE.HemisphereLight('#9279d8', '#3c2d4a', 0.94));
 
-  const moonLight = new THREE.DirectionalLight('#bfd5f7', 1.25);
-  moonLight.position.set(34, 48, -28);
+  const moonLight = new THREE.DirectionalLight('#cdc0ff', 1.2);
+  moonLight.position.set(48, 62, -42);
   moonLight.castShadow = true;
   moonLight.shadow.mapSize.set(2048, 2048);
   moonLight.shadow.camera.near = 10;
-  moonLight.shadow.camera.far = 140;
-  const sd = 54;
+  moonLight.shadow.camera.far = 190;
+  const sd = 84;
   moonLight.shadow.camera.left = -sd;
   moonLight.shadow.camera.right = sd;
   moonLight.shadow.camera.top = sd;
   moonLight.shadow.camera.bottom = -sd;
   moonLight.shadow.bias = -0.0005;
-  moonLight.shadow.normalBias = 0.035;
+  moonLight.shadow.normalBias = 0.04;
   scene.add(moonLight);
 
-  const warmBounce = new THREE.DirectionalLight('#f2c088', 0.3);
+  // Subtle warm arcade sunset bounce opposite key light for crisp silhouette warmth
+  const warmBounce = new THREE.DirectionalLight('#ff9b42', 0.38);
   warmBounce.position.set(-28, 18, 36);
   scene.add(warmBounce);
 
-  // Ground Snow Plane (strictly y = 0.00)
+  // Ground Snow Plane: subtle low base cleanly beneath roads (0.095), sidewalks (0.055), and Starlight River (0.045)!
   const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(170, 170),
+    new THREE.PlaneGeometry(360, 360),
     new THREE.MeshStandardMaterial({
       map: tex.snowAlbedo,
       bumpMap: tex.snowBump,
@@ -1600,14 +1983,16 @@ export function buildExteriorWorld(tex: TextureBundle): ExteriorWorld {
   };
   const stripeMat = new THREE.MeshStandardMaterial({ color: '#c9d1dd', roughness: 0.85 });
 
-  const roadCoords = [-26, 0, 26];
   const rHalf = ROAD_WIDTH / 2; // 3.2
   const cHalf = rHalf + SIDEWALK_WIDTH; // 5.0
+  const riverGapMin = RIVER_Z - RIVER_HALF_W - 2.2;
+  const riverGapMax = RIVER_Z + RIVER_HALF_W + 2.2;
 
-  // 1) Exact 3x3 asphalt intersection pads (top = 0.095)
+  // 1) Exact 5x5 asphalt intersection pads (skip center (0,0) which uses the grand Roundabout ring!)
   const interMat = roadMatBase(1, 1);
-  for (const ix of roadCoords) {
-    for (const iz of roadCoords) {
+  for (const ix of ROAD_COORDS_X) {
+    for (const iz of ROAD_COORDS_Z) {
+      if (ix === 0 && iz === 0) continue;
       const pad = new THREE.Mesh(new THREE.BoxGeometry(ROAD_WIDTH, 0.095, ROAD_WIDTH), interMat);
       pad.position.set(ix, 0.0475, iz);
       pad.receiveShadow = true;
@@ -1615,18 +2000,18 @@ export function buildExteriorWorld(tex: TextureBundle): ExteriorWorld {
     }
   }
 
-  // 2) Connecting asphalt road strips strictly BETWEEN intersections (ZERO overlap!)
+  // 2) Connecting asphalt road strips strictly BETWEEN intersections (ZERO overlap, skip river span!)
   const dashMatrices: THREE.Matrix4[] = [];
   const dashDummy = new THREE.Object3D();
   const addRoadStrip = (cx: number, cz: number, w: number, d: number, horizontal: boolean) => {
     const len = horizontal ? w : d;
-    const mat = horizontal ? roadMatBase(len / 6.4, 1) : roadMatBase(1, len / 6.4);
+    if (len < 0.2) return;
+    const mat = horizontal ? roadMatBase(Math.max(1, len / 6.4), 1) : roadMatBase(1, Math.max(1, len / 6.4));
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, 0.095, d), mat);
     mesh.position.set(cx, 0.0475, cz);
     mesh.receiveShadow = true;
     scene.add(mesh);
 
-    // Collect lane dashes for ONE single InstancedMesh draw call!
     const count = Math.floor(len / 4.2);
     for (let i = 0; i < count; i++) {
       const offset = -len / 2 + 2.4 + i * 4.2;
@@ -1639,22 +2024,36 @@ export function buildExteriorWorld(tex: TextureBundle): ExteriorWorld {
     }
   };
 
-  for (const z of roadCoords) {
-    addRoadStrip(-13, z, 26 - ROAD_WIDTH, ROAD_WIDTH, true);
-    addRoadStrip(13, z, 26 - ROAD_WIDTH, ROAD_WIDTH, true);
-    // Tiny outer stubs to sidewalk edge
-    addRoadStrip(-26 - rHalf - 0.9, z, 1.8, ROAD_WIDTH, true);
-    addRoadStrip(26 + rHalf + 0.9, z, 1.8, ROAD_WIDTH, true);
+  for (const z of ROAD_COORDS_Z) {
+    for (let i = 0; i < ROAD_COORDS_X.length - 1; i++) {
+      let x1 = ROAD_COORDS_X[i] + rHalf;
+      let x2 = ROAD_COORDS_X[i + 1] - rHalf;
+      if (z === 0) {
+        if (ROAD_COORDS_X[i] === 0) x1 = 12.2;
+        if (ROAD_COORDS_X[i + 1] === 0) x2 = -12.2;
+      }
+      addRoadStrip((x1 + x2) / 2, z, x2 - x1, ROAD_WIDTH, true);
+    }
   }
-  for (const x of roadCoords) {
-    addRoadStrip(x, -13, ROAD_WIDTH, 26 - ROAD_WIDTH, false);
-    addRoadStrip(x, 13, ROAD_WIDTH, 26 - ROAD_WIDTH, false);
-    addRoadStrip(x, -26 - rHalf - 0.9, ROAD_WIDTH, 1.8, false);
-    if (x === 0) {
-      // Extend Starlight Way cleanly through South Entry Gate to fence
-      addRoadStrip(0, (26 + rHalf + 50) / 2, ROAD_WIDTH, 50 - (26 + rHalf), false);
-    } else {
-      addRoadStrip(x, 26 + rHalf + 0.9, ROAD_WIDTH, 1.8, false);
+  for (const x of ROAD_COORDS_X) {
+    for (let i = 0; i < ROAD_COORDS_Z.length - 1; i++) {
+      let z1 = ROAD_COORDS_Z[i] + rHalf;
+      let z2 = ROAD_COORDS_Z[i + 1] - rHalf;
+      if (x === 0) {
+        if (ROAD_COORDS_Z[i] === 0) z1 = 12.2;
+        if (ROAD_COORDS_Z[i + 1] === 0) z2 = -12.2;
+      }
+      // Split cleanly around Starlight River so the arched bridge spans across!
+      if (z1 < riverGapMax && z2 > riverGapMin) {
+        if (riverGapMin > z1 + 0.2) {
+          addRoadStrip(x, (z1 + riverGapMin) / 2, ROAD_WIDTH, riverGapMin - z1, false);
+        }
+        if (z2 > riverGapMax + 0.2) {
+          addRoadStrip(x, (riverGapMax + z2) / 2, ROAD_WIDTH, z2 - riverGapMax, false);
+        }
+      } else {
+        addRoadStrip(x, (z1 + z2) / 2, ROAD_WIDTH, z2 - z1, false);
+      }
     }
   }
 
@@ -1669,35 +2068,116 @@ export function buildExteriorWorld(tex: TextureBundle): ExteriorWorld {
     scene.add(dashInst);
   }
 
-  // 3) Sidewalk strips strictly non-overlapping (ZERO shared coplanar corner faces!)
-  const addSidewalkSlab = (cx: number, cz: number, w: number, d: number) => {
-    const slab = new THREE.Mesh(new THREE.BoxGeometry(w, 0.055, d), swMatBase(w / 3.6, d / 3.6));
+  // 3) Sidewalk strips with WARM WOODEN BORDER EDGING, greenery shrubs & flower blooms!
+  const woodEdgeMat = new THREE.MeshStandardMaterial({ color: '#6e492e', roughness: 0.85 });
+  const shrubMat = new THREE.MeshStandardMaterial({ color: '#245840', roughness: 0.88 });
+  const flowerMats = [
+    new THREE.MeshStandardMaterial({ color: '#f06aab', emissive: '#a82d6a', emissiveIntensity: 0.28 }),
+    new THREE.MeshStandardMaterial({ color: '#f2cf68', emissive: '#9c7822', emissiveIntensity: 0.25 }),
+    new THREE.MeshStandardMaterial({ color: '#a674e6', emissive: '#583090', emissiveIntensity: 0.25 }),
+    new THREE.MeshStandardMaterial({ color: '#5be0cc', emissive: '#227a70', emissiveIntensity: 0.22 }),
+  ];
+  const shrubMatrices: THREE.Matrix4[] = [];
+  const flowerBuckets: THREE.Matrix4[][] = [[], [], [], []];
+  const bollardMatrices: THREE.Matrix4[] = [];
+  const propDummy = new THREE.Object3D();
+
+  const addSidewalkSlab = (cx: number, cz: number, w: number, d: number, borderDir?: 'n' | 's' | 'e' | 'w') => {
+    if (w < 0.2 || d < 0.2) return;
+    const slab = new THREE.Mesh(new THREE.BoxGeometry(w, 0.055, d), swMatBase(Math.max(1, w / 3.6), Math.max(1, d / 3.6)));
     slab.position.set(cx, 0.0275, cz);
     slab.receiveShadow = true;
     scene.add(slab);
+
+    // Continuous warm timber garden border + layered greenery, yellow/purple/pink flowers & low bollard lights!
+    if (borderDir) {
+      const isHoriz = borderDir === 'n' || borderDir === 's';
+      const sign = borderDir === 's' || borderDir === 'e' ? 1 : -1;
+      const bw = isHoriz ? w : 0.14;
+      const bd = isHoriz ? 0.14 : d;
+      const bx = isHoriz ? cx : cx + sign * (w / 2 - 0.04);
+      const bz = isHoriz ? cz + sign * (d / 2 - 0.04) : cz;
+      const border = new THREE.Mesh(new THREE.BoxGeometry(bw, 0.11, bd), woodEdgeMat);
+      border.position.set(bx, 0.055, bz);
+      border.receiveShadow = true;
+      scene.add(border);
+
+      const runLen = isHoriz ? w : d;
+      const count = Math.floor(runLen / 3.4);
+      for (let i = 0; i < count; i++) {
+        const off = -runLen / 2 + 1.7 + i * 3.4;
+        const fx = isHoriz ? cx + off : bx + sign * 0.28;
+        const fz = isHoriz ? bz + sign * 0.28 : cz + off;
+        if (Math.hypot(fx, fz) < 13.5) continue;
+        if (Math.hypot(fx - MALL_POS.x, fz - MALL_POS.z) < 10.5) continue;
+        if (Math.hypot(fx - POND_POS.x, fz - POND_POS.z) < 11.2) continue;
+        if (Math.hypot(fx - WELL_POS.x, fz - WELL_POS.z) < 6.0) continue;
+        if (Math.abs(fz - RIVER_Z) < RIVER_HALF_W + 1.8) continue;
+
+        propDummy.position.set(fx, 0.16, fz);
+        propDummy.rotation.set(0, (i * 1.1) % Math.PI, 0);
+        propDummy.scale.set(1.35, 0.72, 1.35);
+        propDummy.updateMatrix();
+        shrubMatrices.push(propDummy.matrix.clone());
+
+        propDummy.position.set(fx + (i % 2 === 0 ? 0.1 : -0.1), 0.34, fz + (i % 3 === 0 ? 0.08 : -0.08));
+        propDummy.scale.set(1, 1, 1);
+        propDummy.updateMatrix();
+        flowerBuckets[(i + Math.abs(Math.round(fx + fz))) % flowerBuckets.length].push(propDummy.matrix.clone());
+
+        // Add subtle low-height garden bollard lamp at regular intervals along the border!
+        if (i % 3 === 1) {
+          propDummy.position.set(fx, 0.32, fz);
+          propDummy.rotation.set(0, 0, 0);
+          propDummy.scale.set(1, 1, 1);
+          propDummy.updateMatrix();
+          bollardMatrices.push(propDummy.matrix.clone());
+        }
+      }
+    }
   };
-  // Horizontal runs strictly between vertical road corridors (plus clean outer 1.8m end caps)
-  for (const z of roadCoords) {
+
+  for (const z of ROAD_COORDS_Z) {
     for (const side of [-1, 1]) {
       const sz = z + side * (rHalf + SIDEWALK_WIDTH / 2);
-      addSidewalkSlab(-13, sz, 26 - ROAD_WIDTH - SIDEWALK_WIDTH * 2, SIDEWALK_WIDTH);
-      addSidewalkSlab(13, sz, 26 - ROAD_WIDTH - SIDEWALK_WIDTH * 2, SIDEWALK_WIDTH);
-    }
-  }
-  // Vertical runs strictly between horizontal road corridors
-  for (const x of roadCoords) {
-    for (const side of [-1, 1]) {
-      const sx = x + side * (rHalf + SIDEWALK_WIDTH / 2);
-      addSidewalkSlab(sx, -13, SIDEWALK_WIDTH, 26 - ROAD_WIDTH - SIDEWALK_WIDTH * 2);
-      addSidewalkSlab(sx, 13, SIDEWALK_WIDTH, 26 - ROAD_WIDTH - SIDEWALK_WIDTH * 2);
-      if (x === 0) {
-        addSidewalkSlab(sx, (26 + cHalf + 50) / 2, SIDEWALK_WIDTH, 50 - (26 + cHalf));
+      for (let i = 0; i < ROAD_COORDS_X.length - 1; i++) {
+        let x1 = ROAD_COORDS_X[i] + cHalf;
+        let x2 = ROAD_COORDS_X[i + 1] - cHalf;
+        if (z === 0) {
+          if (ROAD_COORDS_X[i] === 0) x1 = 12.6;
+          if (ROAD_COORDS_X[i + 1] === 0) x2 = -12.6;
+        }
+        addSidewalkSlab((x1 + x2) / 2, sz, x2 - x1, SIDEWALK_WIDTH, side < 0 ? 'n' : 's');
       }
     }
   }
-  // Exact single 1.8 x 1.8 corner squares around EVERY intersection (zero overlap with runs!)
-  for (const ix of roadCoords) {
-    for (const iz of roadCoords) {
+  for (const x of ROAD_COORDS_X) {
+    for (const side of [-1, 1]) {
+      const sx = x + side * (rHalf + SIDEWALK_WIDTH / 2);
+      for (let i = 0; i < ROAD_COORDS_Z.length - 1; i++) {
+        let z1 = ROAD_COORDS_Z[i] + cHalf;
+        let z2 = ROAD_COORDS_Z[i + 1] - cHalf;
+        if (x === 0) {
+          if (ROAD_COORDS_Z[i] === 0) z1 = 12.6;
+          if (ROAD_COORDS_Z[i + 1] === 0) z2 = -12.6;
+        }
+        if (z1 < riverGapMax && z2 > riverGapMin) {
+          if (riverGapMin > z1 + 0.2) {
+            addSidewalkSlab(sx, (z1 + riverGapMin) / 2, SIDEWALK_WIDTH, riverGapMin - z1, side < 0 ? 'w' : 'e');
+          }
+          if (z2 > riverGapMax + 0.2) {
+            addSidewalkSlab(sx, (riverGapMax + z2) / 2, SIDEWALK_WIDTH, z2 - riverGapMax, side < 0 ? 'w' : 'e');
+          }
+        } else {
+          addSidewalkSlab(sx, (z1 + z2) / 2, SIDEWALK_WIDTH, z2 - z1, side < 0 ? 'w' : 'e');
+        }
+      }
+    }
+  }
+  // Exact single 1.8 x 1.8 corner squares around EVERY intersection (skipping Central Roundabout!)
+  for (const ix of ROAD_COORDS_X) {
+    for (const iz of ROAD_COORDS_Z) {
+      if (ix === 0 && iz === 0) continue;
       for (const sx of [-1, 1]) {
         for (const sz of [-1, 1]) {
           addSidewalkSlab(
@@ -1709,6 +2189,38 @@ export function buildExteriorWorld(tex: TextureBundle): ExteriorWorld {
         }
       }
     }
+  }
+
+  if (shrubMatrices.length > 0) {
+    const shrubInst = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.28, 0), shrubMat, shrubMatrices.length);
+    shrubMatrices.forEach((m, i) => shrubInst.setMatrixAt(i, m));
+    shrubInst.instanceMatrix.needsUpdate = true;
+    scene.add(shrubInst);
+  }
+  flowerBuckets.forEach((mats, bi) => {
+    if (mats.length === 0) return;
+    const fInst = new THREE.InstancedMesh(new THREE.SphereGeometry(0.095, 6, 6), flowerMats[bi], mats.length);
+    mats.forEach((m, i) => fInst.setMatrixAt(i, m));
+    fInst.instanceMatrix.needsUpdate = true;
+    scene.add(fInst);
+  });
+  if (bollardMatrices.length > 0) {
+    const bMat = new THREE.MeshStandardMaterial({ color: '#ffdf9c', emissive: '#ffbc62', emissiveIntensity: 1.75 });
+    const bInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.06, 0.065, 0.56, 7), bMat, bollardMatrices.length);
+    bollardMatrices.forEach((m, i) => bInst.setMatrixAt(i, m));
+    bInst.instanceMatrix.needsUpdate = true;
+    scene.add(bInst);
+    const cMat = new THREE.MeshStandardMaterial({ color: '#222634', metalness: 0.72, roughness: 0.42 });
+    const cInst = new THREE.InstancedMesh(new THREE.ConeGeometry(0.13, 0.09, 8), cMat, bollardMatrices.length);
+    const cd = new THREE.Object3D();
+    bollardMatrices.forEach((m, i) => {
+      cd.position.setFromMatrixPosition(m);
+      cd.position.y += 0.3;
+      cd.updateMatrix();
+      cInst.setMatrixAt(i, cd.matrix);
+    });
+    cInst.instanceMatrix.needsUpdate = true;
+    scene.add(cInst);
   }
 
   // Readable street sign posts
@@ -1745,6 +2257,8 @@ export function buildExteriorWorld(tex: TextureBundle): ExteriorWorld {
       finial.position.y = 2.92;
       post.add(finial);
       scene.add(post);
+      // Solid street sign pole collider so player/bike/car cannot clip through posts!
+      circleColliders.push({ x: lp.x, z: lp.z, radius: 0.28, tag: 'street_sign' });
     }
   }
 
@@ -1818,20 +2332,26 @@ export function buildExteriorWorld(tex: TextureBundle): ExteriorWorld {
     circleColliders.push({ x: Math.sin(angle) * r, z: Math.cos(angle) * r, radius: 1.22, tag: 'plaza_bench' });
   }
 
-  // ---- Street Lamps (strictly on sidewalk corners!) ----
+  // Street lamps: keep glowing emissive globes on all 18 corners, limit real PointLights to 4 key anchors for crisp GPU performance!
   const lampSpecs: Array<[number, number, boolean]> = [
-    [-4.35, 31.4, true],
-    [4.35, 31.4, false],
-    [-4.35, 20.6, true],
-    [4.35, 20.6, false],
-    [-4.35, -20.6, false],
-    [4.35, -20.6, true],
-    [-21.2, 21.2, true],
-    [21.2, 21.2, true],
-    [-21.2, -21.2, true],
-    [21.2, -21.2, true],
-    [-21.2, 4.35, false],
-    [21.2, -4.35, false],
+    [-4.35, 37.4, true],
+    [4.35, 37.4, false],
+    [-4.35, 26.6, false],
+    [4.35, 26.6, false],
+    [-4.35, -36.6, false],
+    [4.35, -36.6, true],
+    [-26.8, 26.8, true],
+    [26.8, 26.8, false],
+    [-26.8, -36.8, false],
+    [26.8, -36.8, true],
+    [-26.8, 4.35, false],
+    [26.8, -4.35, false],
+    [-62.6, 37.4, false],
+    [62.6, 37.4, false],
+    [-62.6, -47.4, false],
+    [62.6, -47.4, false],
+    [-4.35, 62.6, false],
+    [4.35, -62.6, false],
   ];
   for (const [lx, lz, real] of lampSpecs) {
     const lamp = makeStreetLamp(real, 1.9);
@@ -1877,20 +2397,43 @@ export function buildExteriorWorld(tex: TextureBundle): ExteriorWorld {
   swayTrees.push({ group: entryTree, phase: 2.1, amp: 0.013 });
   addBoxCollider(colliders, ENTRY_TREE_POS.x, ENTRY_TREE_POS.z, 0.55, 0.55, 'entry_tree');
 
-  // ---- Build Houses ----
+  // ---- Build Residential Houses + 5 Dedicated Commercial Storefronts ----
+  const shopIds = new Set(['h_sw', 'h_se', 'h_w1', 'h_e2', 'h_w2']);
   HOUSES.forEach((house, idx) => {
-    const mesh = makeHouse(
-      house,
-      tex,
-      twinkles,
-      swayTrees,
-      chimneySources,
-      circleColliders,
-      doorRigs,
-      candyGroups,
-      idx
-    );
-    scene.add(mesh);
+    if (shopIds.has(house.id)) {
+      const store = buildStorefront(house);
+      scene.add(store.group);
+      const doorNeighbor = createNeighborActor(NEIGHBOR_PALETTES[idx % NEIGHBOR_PALETTES.length]);
+      doorNeighbor.group.position.set(0, 0.32, house.depth / 2 - 0.15);
+      doorNeighbor.group.visible = false;
+      store.group.add(doorNeighbor.group);
+      const porchWorld = houseLocalToWorld(house, 0, house.depth / 2 + 1.15);
+      const outWorld = new THREE.Vector3(Math.sin(house.rotY), 0, Math.cos(house.rotY));
+      doorRigs.set(house.id, {
+        houseId: house.id,
+        hinge: store.doorHinge,
+        neighbor: doorNeighbor,
+        interiorGlow: store.interiorGlow,
+        porchCenter: new THREE.Vector3(porchWorld.x, 1.5, porchWorld.z),
+        outwardDir: outWorld,
+        state: 'closed',
+        timer: 0,
+        openAmt: 0,
+      });
+    } else {
+      const mesh = makeHouse(
+        house,
+        tex,
+        twinkles,
+        swayTrees,
+        chimneySources,
+        circleColliders,
+        doorRigs,
+        candyGroups,
+        idx
+      );
+      scene.add(mesh);
+    }
     colliders.push(buildHouseCollider(house));
     const doorPt = getHouseDoorPoint(house);
     doorZones.push({ house, x: doorPt.x, z: doorPt.z });
@@ -1901,7 +2444,11 @@ export function buildExteriorWorld(tex: TextureBundle): ExteriorWorld {
   // ---- Corner Scenic Parks ----
   const pondIceMat = buildFrozenPond(scene, circleColliders, twinkles);
   buildCarolGazebo(scene, colliders, circleColliders, twinkles);
-  buildWishingWellPark(scene, colliders, twinkles);
+  buildWishingWellPark(scene, colliders, circleColliders, twinkles);
+
+  // Secret brass Car Key beside Wishing Well snowman (self-discovery!)
+  const carKeyProp = makeCarKeyProp();
+  scene.add(carKeyProp);
 
   // ---- Reindeer & Gift Lawn Tree at #41 Spruce Log Cabin (Clue 5) ----
   const r1 = makeReindeer(twinkles, 0.4);
@@ -1916,31 +2463,38 @@ export function buildExteriorWorld(tex: TextureBundle): ExteriorWorld {
   scene.add(r2);
   circleColliders.push({ x: REINDEER_POS.x + 0.85, z: REINDEER_POS.z + 1.15, radius: 0.55, tag: 'reindeer' });
 
-  const clue5Tree = makeVariedTree(0.62, 1, twinkles, 7.7);
-  clue5Tree.position.set(32.9, 0, -10.8);
+  const clue5Tree = makeVariedTree(0.68, 1, twinkles, 7.7);
+  clue5Tree.position.set(CLUE5_TREE_POS.x, 0, CLUE5_TREE_POS.z);
   scene.add(clue5Tree);
   swayTrees.push({ group: clue5Tree, phase: 4.5, amp: 0.014 });
-  circleColliders.push({ x: 32.9, z: -10.8, radius: 0.72, tag: 'clue5_tree' });
+  circleColliders.push({ x: CLUE5_TREE_POS.x, z: CLUE5_TREE_POS.z, radius: 0.72, tag: 'clue5_tree' });
 
-  // ---- Parked Cars ----
+  // ---- 8 Drivable Cars with Articulated Wheel/Chassis Rigs ----
+  const carRigs = new Map<string, CarRig>();
   for (const car of PARKED_CARS) {
-    scene.add(makeParkedCar(car));
+    const colliderIndex = colliders.length;
     colliders.push(buildCarCollider(car));
+    const rig = makeParkedCar(car, colliderIndex);
+    scene.add(rig.group);
+    carRigs.set(car.id, rig);
   }
 
-  // ---- Yard & NW Grove Pines ----
+  // ---- Yard & Park Evergreen Pines (all collider-registered, zero road/river overlap!) ----
   const yardTrees: Array<[number, number, number]> = [
-    [-20.0, -18.2, 0.9],
-    [19.5, -18.2, 0.88],
-    [-19.5, 18.2, 0.92],
-    [19.5, 18.2, 0.84],
-    [-38.5, -36.5, 1.35],
-    [-42.0, -33.2, 1.18],
-    [-35.0, -38.5, 1.08],
-    [-6.5, -34.5, 0.72],
-    [6.5, -34.5, 0.7],
-    [-33.5, 0, 0.86],
-    [33.5, 0, 0.88],
+    [-25.0, -56.0, 0.92],
+    [25.0, -56.0, 0.92],
+    [-40.5, -56.0, 1.05],
+    [39.5, -56.0, 1.02],
+    [-58.0, -55.0, 1.18],
+    [60.0, -55.0, 1.18],
+    [-6.4, -31.8, 0.82],
+    [24.5, -34.2, 0.85],
+    [-25.0, 52.0, 0.9],
+    [25.0, 52.0, 0.9],
+    [-59.0, 56.0, 1.05],
+    [-40.5, 58.0, 0.96],
+    [40.5, 58.0, 0.94],
+    [59.0, 38.0, 0.92],
   ];
   yardTrees.forEach(([tx, tz, sc], i) => {
     const t = makeVariedTree(sc, i, twinkles, i * 1.9, false);
@@ -1950,7 +2504,7 @@ export function buildExteriorWorld(tex: TextureBundle): ExteriorWorld {
     circleColliders.push({ x: tx, z: tz, radius: 0.78 * sc, tag: 'yard_tree' });
   });
 
-  // ---- Closed Locality Perimeter Fence (InstancedMesh posts!) & Forest Ring ----
+  // ---- Subtle Outer Boundary Guardrail (far outside the +/-68m ring loop — zero dead ends!) ----
   const fenceB = WORLD_HALF_EXTENT + 0.6;
   const fenceMat = new THREE.MeshStandardMaterial({ color: '#222a36', roughness: 0.55, metalness: 0.7 });
   const postMatrices: THREE.Matrix4[] = [];
@@ -1961,17 +2515,17 @@ export function buildExteriorWorld(tex: TextureBundle): ExteriorWorld {
     const len = Math.hypot(dx, dz);
     const angle = Math.atan2(dx, dz);
     const rail = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.1, len), fenceMat);
-    rail.position.set((x1 + x2) / 2, 1.35, (z1 + z2) / 2);
+    rail.position.set((x1 + x2) / 2, 1.15, (z1 + z2) / 2);
     rail.rotation.y = angle;
     scene.add(rail);
     const lowRail = rail.clone();
     lowRail.position.y = 0.4;
     scene.add(lowRail);
 
-    const postCount = Math.floor(len / 3.2);
+    const postCount = Math.floor(len / 4.2);
     for (let i = 0; i <= postCount; i++) {
       const f = i / postCount;
-      postDummy.position.set(x1 + dx * f, 0.8, z1 + dz * f);
+      postDummy.position.set(x1 + dx * f, 0.68, z1 + dz * f);
       postDummy.rotation.set(0, 0, 0);
       postDummy.scale.set(1, 1, 1);
       postDummy.updateMatrix();
@@ -1979,14 +2533,15 @@ export function buildExteriorWorld(tex: TextureBundle): ExteriorWorld {
     }
   };
   addFenceRun(-fenceB, -fenceB, fenceB, -fenceB);
-  addFenceRun(-fenceB, -fenceB, -fenceB, fenceB);
-  addFenceRun(fenceB, -fenceB, fenceB, fenceB);
-  addFenceRun(-fenceB, fenceB, -5, fenceB);
-  addFenceRun(5, fenceB, fenceB, fenceB);
+  addFenceRun(-fenceB, -fenceB, -fenceB, RIVER_Z - RIVER_HALF_W - 0.5);
+  addFenceRun(-fenceB, RIVER_Z + RIVER_HALF_W + 0.5, -fenceB, fenceB);
+  addFenceRun(fenceB, -fenceB, fenceB, RIVER_Z - RIVER_HALF_W - 0.5);
+  addFenceRun(fenceB, RIVER_Z + RIVER_HALF_W + 0.5, fenceB, fenceB);
+  addFenceRun(-fenceB, fenceB, fenceB, fenceB);
 
   if (postMatrices.length > 0) {
     const postInst = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(0.16, 1.6, 0.16),
+      new THREE.BoxGeometry(0.16, 1.35, 0.16),
       fenceMat,
       postMatrices.length
     );
@@ -1995,19 +2550,37 @@ export function buildExteriorWorld(tex: TextureBundle): ExteriorWorld {
     scene.add(postInst);
   }
 
-  for (let i = 0; i < 48; i++) {
-    const angle = (i / 48) * Math.PI * 2;
-    const r = 56 + (i % 3) * 6.5;
-    const px = Math.cos(angle) * r;
-    const pz = Math.sin(angle) * r;
-    if (Math.abs(px) < 7 && pz > 40) continue;
-    if (Math.hypot(px - POND_POS.x, pz - POND_POS.z) < 9.5) continue;
-    if (Math.hypot(px - GAZEBO_POS.x, pz - GAZEBO_POS.z) < 8.5) continue;
-    const pTree = makeVariedTree(1.25 + (i % 4) * 0.28, i, twinkles, i * 2.1, true);
-    pTree.position.set(px, 0, pz);
+  // Street waste bins placed neatly at Central Plaza corners
+  for (const angle of [0, Math.PI / 2, Math.PI, -Math.PI / 2]) {
+    const bin = makeWasteBin();
+    bin.position.set(Math.sin(angle) * 6.3, 0.145, Math.cos(angle) * 6.3);
+    scene.add(bin);
+  }
+
+  // SQUARE Chebyshev outer perimeter forest (+/-84m): ZERO trees ever clip into +/-68m ring road corners!
+  const forestEdges: Array<[number, number]> = [];
+  for (let s = -84; s <= 84; s += 14) {
+    forestEdges.push([s, -84], [s, 84]);
+  }
+  for (let s = -70; s <= 70; s += 14) {
+    if (Math.abs(s - RIVER_Z) < RIVER_HALF_W + 4.5) continue;
+    forestEdges.push([-84, s], [84, s]);
+  }
+  forestEdges.forEach(([px, pz], i) => {
+    const jx = px + ((i * 7) % 3 - 1) * 1.4;
+    const jz = pz + ((i * 5) % 3 - 1) * 1.4;
+    if (Math.abs(jx) < 77 && Math.abs(jz) < 77) return;
+    const pTree = makeVariedTree(1.22 + (i % 4) * 0.25, i, twinkles, i * 2.1, true);
+    pTree.position.set(jx, 0, jz);
     pTree.rotation.y = (i * 1.37) % (Math.PI * 2);
     scene.add(pTree);
-  }
+    circleColliders.push({ x: jx, z: jz, radius: 0.95, tag: 'outer_tree' });
+  });
+
+  // ---- River, Bridges, Holiday Mall, Neon Storefronts, Crosswalks & Skyline ----
+  const cityExpansion = buildCityExpansion(scene, tex);
+  colliders.push(...cityExpansion.colliders);
+  circleColliders.push(...cityExpansion.circleColliders);
 
   const triggerHouseDoorGreeting = (houseId: string, holdSeconds = 3.2) => {
     const rig = doorRigs.get(houseId);
@@ -2024,12 +2597,37 @@ export function buildExteriorWorld(tex: TextureBundle): ExteriorWorld {
     scene,
     colliders,
     circleColliders,
+    carRigs,
     doorZones,
     twinkles,
     swayTrees,
     chimneySources,
     setSantaCandyVisible: (visible: boolean) => {
       for (const cg of candyGroups) cg.visible = visible;
+    },
+    setCarKeyVisible: (visible: boolean) => {
+      carKeyProp.visible = visible;
+    },
+    resetCars: () => {
+      for (const rig of carRigs.values()) {
+        rig.group.position.set(rig.baseX, 0.095, rig.baseZ);
+        rig.group.rotation.y = rig.baseRotY;
+        rig.chassisPivot.rotation.set(0, 0, 0);
+        rig.chassisPivot.position.y = 0;
+        rig.frontWheelPivots.forEach((p) => (p.rotation.y = 0));
+        rig.brakeLightMat.emissiveIntensity = 0.85;
+        const c = Math.abs(Math.cos(rig.baseRotY));
+        const s = Math.abs(Math.sin(rig.baseRotY));
+        const ex = 0.96 * c + 2.08 * s;
+        const ez = 0.96 * s + 2.08 * c;
+        colliders[rig.colliderIndex] = {
+          minX: rig.baseX - ex,
+          maxX: rig.baseX + ex,
+          minZ: rig.baseZ - ez,
+          maxZ: rig.baseZ + ez,
+          tag: rig.id,
+        };
+      }
     },
     setDoorManualOpen: (houseId: string, openAmt: number) => {
       const rig = doorRigs.get(houseId);
@@ -2056,6 +2654,11 @@ export function buildExteriorWorld(tex: TextureBundle): ExteriorWorld {
     },
     update: (time: number, dt = 0.016, playerPos?: THREE.Vector3, onAmbientGreet?: (msg: string) => void) => {
       pondIceMat.uniforms.uTime.value = time;
+      cityExpansion.update(time);
+      if (carKeyProp.visible) {
+        carKeyProp.rotation.y = time * 1.9;
+        carKeyProp.position.y = 0.62 + Math.sin(time * 2.8) * 0.09;
+      }
       for (const tw of twinkles) {
         const wave = 0.68 + 0.32 * Math.sin(time * tw.speed + tw.phase);
         tw.material.emissiveIntensity = tw.baseIntensity * wave;

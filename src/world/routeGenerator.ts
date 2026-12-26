@@ -1,12 +1,19 @@
 import {
+  BRIDGE_XS,
   CLUES,
   ClueDef,
   HOUSES,
   HouseDef,
+  MALL_POS,
+  PARKED_CARS,
   POND_POS,
+  RIVER_HALF_W,
+  RIVER_Z,
+  ROAD_WIDTH,
+  SIDEWALK_WIDTH,
+  WORLD_HALF_EXTENT,
   buildCarCollider,
   buildHouseCollider,
-  PARKED_CARS,
   getHouseDoorPoint,
 } from './worldData';
 
@@ -67,24 +74,24 @@ export function generateRoute(seed: number): GeneratedRoute {
     {
       id: 'clue_1',
       step: 1,
-      title: 'Entrance Tree Note',
-      locationLabel: 'South Gate · Starlight Way',
+      title: 'South Tree Note',
+      locationLabel: 'South Ring · Starlight Way',
       kind: 'tree',
-      x: 4.85,
-      z: 33.4,
+      x: 5.5,
+      z: 40.5,
       y: 1.32,
-      shortHint: 'Head east on Maple Lane to your yellow car.',
+      shortHint: 'Go east along Maple Lane to the yellow car.',
       ctaLabel: 'Find the Yellow Car',
-      text: 'Welcome outside! Head east on Maple Lane to the sunny yellow car.',
+      text: 'Welcome to Starlight City! Head east along Maple Lane to the sunny yellow hatchback.',
     },
     {
       id: 'clue_2',
       step: 2,
       title: 'Yellow Car Ribbon',
-      locationLabel: 'Maple Lane · South Curb',
+      locationLabel: 'Maple Lane · East Side',
       kind: 'car',
-      x: 13.4,
-      z: 29.05,
+      x: 15.2,
+      z: 35.1,
       y: 0.95,
       shortHint: `Visit #${hClues[0].number} ${hClues[0].name} on ${hClues[0].street}.`,
       ctaLabel: `Go to #${hClues[0].number}`,
@@ -125,8 +132,8 @@ export function generateRoute(seed: number): GeneratedRoute {
       title: 'Pond Dock Tag',
       locationLabel: 'Frozen Wishing Pond · SW Park',
       kind: 'lawn',
-      x: -32.75,
-      z: 34.3,
+      x: POND_POS.x + 7.5,
+      z: POND_POS.z - 2.8,
       y: 1.25,
       shortHint: `Check #${hClues[2].number} ${hClues[2].name} on ${hClues[2].street}.`,
       ctaLabel: `Go to #${hClues[2].number}`,
@@ -194,8 +201,23 @@ export function validateRoute(route: GeneratedRoute): string[] {
         errors.push(`seed ${route.seed}: ${c.id} is inside car collider ${box.tag}`);
       }
     }
-    // World bounds check
-    if (Math.abs(c.x) > 47.5 || Math.abs(c.z) > 47.5) {
+    // Check river water clearance (allow only across the 5 bridges!)
+    const inRiverZ = c.z > RIVER_Z - RIVER_HALF_W && c.z < RIVER_Z + RIVER_HALF_W;
+    const onBridge = BRIDGE_XS.some((bx) => Math.abs(c.x - bx) <= ROAD_WIDTH / 2 + SIDEWALK_WIDTH);
+    if (inRiverZ && !onBridge) {
+      errors.push(`seed ${route.seed}: ${c.id} is inside the Starlight River at (${c.x.toFixed(1)}, ${c.z.toFixed(1)})`);
+    }
+    // Check Holiday Mall footprint clearance
+    if (
+      c.x > MALL_POS.x - 9.0 &&
+      c.x < MALL_POS.x + 9.0 &&
+      c.z > MALL_POS.z - 4.2 &&
+      c.z < MALL_POS.z + 4.2
+    ) {
+      errors.push(`seed ${route.seed}: ${c.id} is inside Holiday Mall collider`);
+    }
+    // World bounds check (expanded +/-79m city)
+    if (Math.abs(c.x) > WORLD_HALF_EXTENT - 2.0 || Math.abs(c.z) > WORLD_HALF_EXTENT - 2.0) {
       errors.push(`seed ${route.seed}: ${c.id} is outside playable bounds`);
     }
   }

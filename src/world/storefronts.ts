@@ -57,6 +57,7 @@ export interface StorefrontBuildResult {
   group: THREE.Group;
   doorHinge: THREE.Group;
   interiorGlow: THREE.Mesh;
+  detailGroup: THREE.Group;
 }
 
 /**
@@ -271,22 +272,24 @@ export function buildStorefront(house: HouseDef): StorefrontBuildResult {
   interiorLight.position.set(0, 2.4, d / 2 - 1.1);
   g.add(interiorLight);
 
-  // ---- STORE-SPECIFIC VISIBLE INTERIOR DISPLAYS ----
+  // ---- STORE-SPECIFIC VISIBLE INTERIOR DISPLAYS (wrapped in distance-LOD detailGroup!) ----
+  const detailGroup = new THREE.Group();
+  g.add(detailGroup);
+  const addDetail = (obj: THREE.Object3D) => detailGroup.add(obj);
   if (isBakery) {
     // Pastry counter + tiered cakes + bread shelves visible right through window!
     const counter = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.9, 0.85), woodMat);
     counter.position.set(-1.9, 0.75, d / 2 - 1.65);
-    g.add(counter);
+    addDetail(counter);
     const glassCase = new THREE.Mesh(new THREE.BoxGeometry(2.9, 0.55, 0.72), glassMat);
     glassCase.position.set(-1.9, 1.46, d / 2 - 1.65);
-    g.add(glassCase);
-    // Tiered white/pink Christmas cake & golden croissants!
+    addDetail(glassCase);
     const cake1 = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.26, 0.22, 12), new THREE.MeshStandardMaterial({ color: '#fff2e6' }));
     cake1.position.set(-2.5, 1.34, d / 2 - 1.65);
-    g.add(cake1);
+    addDetail(cake1);
     const cake2 = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.16, 0.18, 12), new THREE.MeshStandardMaterial({ color: '#f07894' }));
     cake2.position.set(-2.5, 1.54, d / 2 - 1.65);
-    g.add(cake2);
+    addDetail(cake2);
     for (let i = 0; i < 4; i++) {
       const pastry = new THREE.Mesh(
         new THREE.SphereGeometry(0.11, 8, 8),
@@ -294,13 +297,12 @@ export function buildStorefront(house: HouseDef): StorefrontBuildResult {
       );
       pastry.scale.set(1.2, 0.7, 1.1);
       pastry.position.set(-1.85 + i * 0.34, 1.3, d / 2 - 1.62);
-      g.add(pastry);
+      addDetail(pastry);
     }
-    // Right window wooden bread shelves
     for (const sy of [1.0, 1.65, 2.25]) {
       const shelf = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.08, 0.52), woodMat);
       shelf.position.set(2.25, sy, d / 2 - 1.9);
-      g.add(shelf);
+      addDetail(shelf);
       for (let b = -1; b <= 1; b++) {
         const loaf = new THREE.Mesh(
           new THREE.CapsuleGeometry(0.12, 0.24, 4, 8),
@@ -308,7 +310,7 @@ export function buildStorefront(house: HouseDef): StorefrontBuildResult {
         );
         loaf.rotation.z = Math.PI / 2;
         loaf.position.set(2.25 + b * 0.6, sy + 0.16, d / 2 - 1.9);
-        g.add(loaf);
+        addDetail(loaf);
       }
     }
     // Outdoor cafe bistro table & chairs on side patio
@@ -337,13 +339,14 @@ export function buildStorefront(house: HouseDef): StorefrontBuildResult {
       );
       star.position.y = 1.95;
       mini.add(star);
-      g.add(mini);
+      addDetail(mini);
     }
     const g1 = makeDisplayGift(0.55, 0.42, 0.5, '#c43238', '#f0cf78');
     g1.position.set(-1.55, 0.32, d / 2 - 1.05);
     const g2 = makeDisplayGift(0.45, 0.36, 0.45, '#2b6cb0', '#f6e09e');
     g2.position.set(1.55, 0.32, d / 2 - 1.05);
-    g.add(g1, g2);
+    addDetail(g1);
+    addDetail(g2);
     // Exterior festive wrapped gifts beside entrance!
     const eg = makeDisplayGift(0.58, 0.46, 0.58, '#b82e38', '#f2cf78');
     eg.position.set(-2.9, 0.0, d / 2 + 0.68);
@@ -355,10 +358,10 @@ export function buildStorefront(house: HouseDef): StorefrontBuildResult {
       const ped = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.55, 0.65), woodMat);
       const px = i < 3 ? -2.8 + i * 0.82 : 1.7 + (i - 3) * 0.92;
       ped.position.set(px, 0.58, d / 2 - 1.25);
-      g.add(ped);
+      addDetail(ped);
       const toy = makeDisplayGift(0.44, 0.42 + (i % 2) * 0.14, 0.44, colors[i], '#fff6e0');
       toy.position.set(px, 0.86, d / 2 - 1.25);
-      g.add(toy);
+      addDetail(toy);
     }
   } else if (isBookshop) {
     // THE OLD BOOKSHOP: tall loaded bookshelves, colorful vertical/stacked books, reading nook & outdoor stand!
@@ -366,7 +369,7 @@ export function buildStorefront(house: HouseDef): StorefrontBuildResult {
     for (const sx of [-1, 1]) {
       const shelfUnit = new THREE.Mesh(new THREE.BoxGeometry(2.4, 2.55, 0.52), woodMat);
       shelfUnit.position.set(sx * 2.28, 1.58, d / 2 - 2.15);
-      g.add(shelfUnit);
+      addDetail(shelfUnit);
       for (let row = 0; row < 4; row++) {
         const ry = 0.62 + row * 0.56;
         for (let b = 0; b < 7; b++) {
@@ -376,24 +379,22 @@ export function buildStorefront(house: HouseDef): StorefrontBuildResult {
             new THREE.MeshStandardMaterial({ color: spineCols[(row * 3 + b + (sx > 0 ? 2 : 0)) % spineCols.length], roughness: 0.68 })
           );
           book.position.set(sx * 2.28 - 0.88 + b * 0.29, ry + bh / 2, d / 2 - 1.98);
-          g.add(book);
+          addDetail(book);
         }
       }
     }
-    // Small wooden library ladder leaning against left bookshelf
     for (const lx of [-1.45, -1.05]) {
       const rail = new THREE.Mesh(new THREE.BoxGeometry(0.05, 2.3, 0.05), trimMat);
       rail.position.set(lx, 1.4, d / 2 - 1.72);
       rail.rotation.x = 0.14;
-      g.add(rail);
+      addDetail(rail);
     }
-    // Cozy reading table + stacked books visible through front-right window
     const rTable = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.08, 0.72), woodMat);
     rTable.position.set(1.85, 0.86, d / 2 - 1.05);
-    g.add(rTable);
+    addDetail(rTable);
     const tLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 0.54, 8), trimMat);
     tLeg.position.set(1.85, 0.58, d / 2 - 1.05);
-    g.add(tLeg);
+    addDetail(tLeg);
     for (let s = 0; s < 3; s++) {
       const sb = new THREE.Mesh(
         new THREE.BoxGeometry(0.32 - s * 0.04, 0.07, 0.24),
@@ -401,7 +402,7 @@ export function buildStorefront(house: HouseDef): StorefrontBuildResult {
       );
       sb.position.set(1.85, 0.94 + s * 0.07, d / 2 - 1.05);
       sb.rotation.y = s * 0.28;
-      g.add(sb);
+      addDetail(sb);
     }
     // Charming outdoor bargain book rack standing beside front door!
     const outRack = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.82, 0.42), woodMat);
@@ -422,11 +423,11 @@ export function buildStorefront(house: HouseDef): StorefrontBuildResult {
     for (const sx of [-1, 1]) {
       const rack = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.12, 0.9), woodMat);
       rack.position.set(sx * 2.25, 0.88, d / 2 - 1.25);
-      g.add(rack);
+      addDetail(rack);
       for (let i = 0; i < 4; i++) {
         const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.1, 0.24, 8), new THREE.MeshStandardMaterial({ color: '#b56340' }));
         pot.position.set(sx * 2.25 - 0.78 + i * 0.52, 1.06, d / 2 - 1.22);
-        g.add(pot);
+        addDetail(pot);
         const bloom = new THREE.Mesh(
           new THREE.IcosahedronGeometry(0.2, 0),
           new THREE.MeshStandardMaterial({
@@ -436,7 +437,7 @@ export function buildStorefront(house: HouseDef): StorefrontBuildResult {
           })
         );
         bloom.position.set(sx * 2.25 - 0.78 + i * 0.52, 1.32, d / 2 - 1.22);
-        g.add(bloom);
+        addDetail(bloom);
       }
       // Exterior overflowing wooden flower planter flanking shop entrance!
       const extBox = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.44, 0.56), woodMat);
@@ -558,5 +559,5 @@ export function buildStorefront(house: HouseDef): StorefrontBuildResult {
     g.add(lBox);
   }
 
-  return { group: g, doorHinge, interiorGlow };
+  return { group: g, doorHinge, interiorGlow, detailGroup };
 }

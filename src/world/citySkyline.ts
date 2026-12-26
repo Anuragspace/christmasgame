@@ -109,11 +109,34 @@ function createNeonSignMap(label: string, bg: string, border: string, textCol: s
   return tex;
 }
 
+const sharedCityMatCache = new Map<string, THREE.MeshStandardMaterial>();
+function getSharedCityMat(
+  color: string,
+  roughness: number,
+  emissive = '#000000',
+  emissiveIntensity = 0
+): THREE.MeshStandardMaterial {
+  const key = `${color.toLowerCase()}|${roughness.toFixed(3)}|${emissive.toLowerCase()}|${emissiveIntensity.toFixed(3)}`;
+  let mat = sharedCityMatCache.get(key);
+  if (!mat) {
+    mat = new THREE.MeshStandardMaterial({ color, roughness, emissive, emissiveIntensity });
+    mat.userData.shared = true;
+    sharedCityMatCache.set(key, mat);
+  }
+  return mat;
+}
+
+/** Releases all cached static skyline/foliage materials on full teardown. */
+export function disposeSharedCityMaterials() {
+  sharedCityMatCache.forEach((m) => m.dispose());
+  sharedCityMatCache.clear();
+}
+
 export function makeBlossomOrBroadleafTree(scale: number, isBlossom: boolean, seed: number): THREE.Group {
   const rand = seededRand(seed);
   const g = new THREE.Group();
 
-  const trunkMat = new THREE.MeshStandardMaterial({ color: '#5c3f34', roughness: 0.9 });
+  const trunkMat = getSharedCityMat('#5c3f34', 0.9);
   const trunk = new THREE.Mesh(
     new THREE.CylinderGeometry(0.14 * scale, 0.24 * scale, 2.2 * scale, 8),
     trunkMat
@@ -144,12 +167,12 @@ export function makeBlossomOrBroadleafTree(scale: number, isBlossom: boolean, se
     const dist = i === 0 ? 0 : (0.55 + rand() * 0.48) * scale;
     const y = (i === 0 ? 3.25 : 2.55 + rand() * 0.65) * scale;
     const r = (i === 0 ? 1.05 : 0.72 + rand() * 0.28) * scale;
-    const mat = new THREE.MeshStandardMaterial({
-      color: palette[i % palette.length],
-      emissive: isBlossom ? '#5c2040' : '#0c1808',
-      emissiveIntensity: isBlossom ? 0.2 : 0.08,
-      roughness: 0.84,
-    });
+    const mat = getSharedCityMat(
+      palette[i % palette.length],
+      0.84,
+      isBlossom ? '#5c2040' : '#0c1808',
+      isBlossom ? 0.2 : 0.08
+    );
     const puff = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 1), mat);
     puff.scale.set(1.12, 0.84, 1.05);
     puff.position.set(Math.cos(ang) * dist, y, Math.sin(ang) * dist);
@@ -249,25 +272,26 @@ export function buildCityExpansion(scene: THREE.Scene, tex?: TextureBundle): Cit
 
       void main() {
         float edge = min(vUv.y, 1.0 - vUv.y) * 2.0;
-        float n1 = noise(vec2(vWorldPos.x * 0.22 - uTime * 0.42, vWorldPos.z * 0.95));
-        float n2 = noise(vec2(vWorldPos.x * 0.55 - uTime * 0.78, vWorldPos.z * 2.1 + 3.1));
-        float n3 = noise(vec2(vWorldPos.x * 1.15 - uTime * 1.05, vWorldPos.z * 3.4 - 1.7));
-        float ripple = n1 * 0.52 + n2 * 0.32 + n3 * 0.16;
+        // 1 procedural noise + subtle organic wave modulation (zero spotted grid pattern!)
+        float n1 = noise(vec2(vWorldPos.x * 0.24 - uTime * 0.44, vWorldPos.z * 0.98));
+        float s1 = 0.5 + 0.5 * sin(vWorldPos.x * 0.42 - uTime * 1.15 + n1 * 5.2);
+        float s2 = 0.5 + 0.5 * cos(vWorldPos.z * 1.15 + n1 * 3.6 - uTime * 0.85);
+        float ripple = n1 * 0.68 + s1 * 0.2 + s2 * 0.12;
 
         vec3 col = mix(uShallow, uMid, smoothstep(0.0, 0.35, edge));
         col = mix(col, uDeep, smoothstep(0.32, 0.88, edge));
 
-        float streak = smoothstep(0.56, 0.82, ripple);
-        col += uSky * streak * 0.16;
+        float streak = smoothstep(0.54, 0.88, ripple);
+        col += uSky * streak * 0.14;
 
-        float glint = pow(max(0.0, n2 * n3), 3.6);
-        col += vec3(0.86, 0.94, 1.0) * glint * 0.28;
+        float glint = pow(max(0.0, n1 * s1), 3.6);
+        col += vec3(0.86, 0.94, 1.0) * glint * 0.16;
 
         float bx = min(
           min(abs(vWorldPos.x + 68.0), abs(vWorldPos.x + 32.0)),
           min(abs(vWorldPos.x), min(abs(vWorldPos.x - 32.0), abs(vWorldPos.x - 68.0)))
         );
-        float bridgePool = exp(-bx * bx * 0.036) * (0.72 + 0.28 * sin(vWorldPos.x * 2.1 - uTime * 2.6 + n2 * 4.0));
+        float bridgePool = exp(-bx * bx * 0.036) * (0.72 + 0.28 * sin(vWorldPos.x * 2.1 - uTime * 2.6 + n1 * 4.0));
         col += uAmber * bridgePool * 0.34;
 
         float ao = mix(0.68, 1.0, smoothstep(0.0, 0.14, edge));

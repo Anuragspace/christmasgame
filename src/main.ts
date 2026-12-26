@@ -6,7 +6,8 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import './ui/styles.css';
 import { createTextureBundle } from './world/textures';
-import { buildExteriorWorld } from './world/buildExterior';
+import { buildExteriorWorld, disposeSharedExteriorMaterials } from './world/buildExterior';
+import { disposeSharedCityMaterials } from './world/citySkyline';
 import { buildInteriorWorld } from './world/buildInterior';
 import { buildPlayerHomeWorld } from './world/buildPlayerHome';
 import { createPlayerController } from './entities/player';
@@ -21,7 +22,9 @@ import {
   QUALITY_ORDER,
   QUALITY_PRESETS,
   QualityPreset,
+  createFrameMonitor,
   detectDefaultQuality,
+  updateFrameMonitor,
 } from './state/quality';
 import { createCarPhysicsState, stepCarPhysics } from './systems/vehiclePhysics';
 import { CarRig } from './world/buildExterior';
@@ -136,14 +139,29 @@ lostOverlay.className = 'context-lost';
 lostOverlay.style.display = 'none';
 lostOverlay.textContent = 'Graphics context paused. Restoring your holiday walk...';
 document.body.appendChild(lostOverlay);
+let rafId: number | null = null;
+function scheduleTick() {
+  if (rafId !== null || contextLost || tabHidden) return;
+  rafId = requestAnimationFrame(tick);
+}
+function stopTick() {
+  if (rafId !== null) {
+    cancelAnimationFrame(rafId);
+    rafId = null;
+  }
+}
+
 canvas.addEventListener('webglcontextlost', (e) => {
   e.preventDefault();
   contextLost = true;
+  stopTick();
   lostOverlay.style.display = 'flex';
 });
 canvas.addEventListener('webglcontextrestored', () => {
   contextLost = false;
   lostOverlay.style.display = 'none';
+  clock.getDelta();
+  scheduleTick();
 });
 
 // ---- Build World & Systems ----
@@ -231,8 +249,13 @@ function clearPendingKnock() {
 
 document.addEventListener('visibilitychange', () => {
   tabHidden = document.hidden;
-  if (!tabHidden) {
+  if (tabHidden) {
+    keys.clear();
+    isDragging = false;
+    stopTick();
+  } else {
     clock.getDelta(); // Flush accumulated elapsed delta while tab was backgrounded
+    scheduleTick();
   }
 });
 
@@ -829,6 +852,7 @@ const overlay = new GameOverlay(uiRoot, {
   onCycleQuality: () => {
     const idx = QUALITY_ORDER.indexOf(currentQuality);
     const next = QUALITY_ORDER[(idx + 1) % QUALITY_ORDER.length];
+    frameMonitor.userPinned = true;
     applyQuality(next);
     return QUALITY_PRESETS[next].label;
   },
@@ -916,14 +940,23 @@ canvas.addEventListener(
   { passive: false }
 );
 
+let hasSavedQuality = false;
+try {
+  hasSavedQuality = Boolean(window.localStorage.getItem('fys_quality'));
+} catch {
+  // ignore storage errors
+}
+const frameMonitor = createFrameMonitor(hasSavedQuality);
 let currentQuality: QualityPreset = detectDefaultQuality();
-function applyQuality(preset: QualityPreset) {
+function applyQuality(preset: QualityPreset, persist = true) {
   currentQuality = preset;
   const cfg = QUALITY_PRESETS[preset];
-  try {
-    window.localStorage.setItem('fys_quality', preset);
-  } catch {
-    // ignore storage errors in private browsing
+  if (persist) {
+    try {
+      window.localStorage.setItem('fys_quality', preset);
+    } catch {
+      // ignore storage errors in private browsing
+    }
   }
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, cfg.pixelRatioCap));
   renderer.shadowMap.enabled = cfg.shadowsEnabled;
@@ -935,7 +968,7 @@ function applyQuality(preset: QualityPreset) {
   bloomPass.resolution.set(Math.max(1, Math.floor(window.innerWidth / 2)), Math.max(1, Math.floor(window.innerHeight / 2)));
   overlay.setQualityLabel(cfg.label);
 }
-applyQuality(currentQuality);
+applyQuality(currentQuality, false);
 
 window.addEventListener('blur', () => {
   keys.clear();
@@ -943,9 +976,12 @@ window.addEventListener('blur', () => {
 });
 
 window.addEventListener('pagehide', () => {
+  stopTick();
   clearPendingKnock();
   exteriorParticles.dispose();
   interiorEmbers.dispose();
+  disposeSharedExteriorMaterials();
+  disposeSharedCityMaterials();
 });
 
 window.addEventListener('resize', () => {
@@ -963,10 +999,19 @@ const clock = new THREE.Clock();
 let elapsed = 0;
 
 function tick() {
-  requestAnimationFrame(tick);
+  rafId = null;
   if (contextLost || tabHidden) return;
+  scheduleTick();
   const dt = Math.min(clock.getDelta(), 0.05);
   elapsed += dt;
+  // Only evaluate adaptive quality during steady exterior/interior gameplay (never during title, modals, or transitions!)
+  if (mode !== 'title' && !transitioning && !overlay.isModalOpen()) {
+    const suggestedQuality = updateFrameMonitor(frameMonitor, dt, currentQuality);
+    if (suggestedQuality) {
+      applyQuality(suggestedQuality, false);
+      overlay.showToast(`Switched graphics to ${QUALITY_PRESETS[suggestedQuality].label} for smoother frames.`, 2800);
+    }
+  }
 
   if (mode === 'title' || mode === 'exterior') {
     exterior.update(

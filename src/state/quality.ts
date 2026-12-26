@@ -55,3 +55,59 @@ export function detectDefaultQuality(): QualityPreset {
   if (cores >= 8) return 'high';
   return 'medium';
 }
+
+/**
+ * Lightweight rolling frame-time monitor with hysteresis:
+ * - Ignores warmup frames (first 60 frames) and tab-switch delta spikes
+ * - Recommends stepping down ONE preset only when smoothed frame time stays
+ *   above 28 ms (~35 FPS) continuously for 4.0 seconds
+ * - Enforces a cooldown so quality never oscillates/thrashes
+ */
+export interface FrameMonitorState {
+  warmupFrames: number;
+  avgFrameMs: number;
+  slowSeconds: number;
+  cooldownSeconds: number;
+  userPinned: boolean;
+}
+
+export function createFrameMonitor(userPinned = false): FrameMonitorState {
+  return {
+    warmupFrames: 60,
+    avgFrameMs: 16.67,
+    slowSeconds: 0,
+    cooldownSeconds: 0,
+    userPinned,
+  };
+}
+
+export function updateFrameMonitor(
+  monitor: FrameMonitorState,
+  dtSeconds: number,
+  currentPreset: QualityPreset
+): QualityPreset | null {
+  if (monitor.userPinned || currentPreset === 'low') return null;
+  if (monitor.cooldownSeconds > 0) {
+    monitor.cooldownSeconds = Math.max(0, monitor.cooldownSeconds - dtSeconds);
+    return null;
+  }
+  if (dtSeconds <= 0 || dtSeconds > 0.25) return null; // Ignore tab-switch spikes
+  if (monitor.warmupFrames > 0) {
+    monitor.warmupFrames--;
+    return null;
+  }
+  const frameMs = dtSeconds * 1000;
+  monitor.avgFrameMs = monitor.avgFrameMs * 0.92 + frameMs * 0.08;
+  if (monitor.avgFrameMs > 28) {
+    monitor.slowSeconds += dtSeconds;
+    if (monitor.slowSeconds >= 4.0) {
+      monitor.slowSeconds = 0;
+      monitor.cooldownSeconds = 12.0;
+      const idx = QUALITY_ORDER.indexOf(currentPreset);
+      return idx > 0 ? QUALITY_ORDER[idx - 1] : null;
+    }
+  } else {
+    monitor.slowSeconds = Math.max(0, monitor.slowSeconds - dtSeconds * 1.5);
+  }
+  return null;
+}

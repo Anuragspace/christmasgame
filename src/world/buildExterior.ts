@@ -103,6 +103,38 @@ function addBoxCollider(
   });
 }
 
+// Shared static material cache tagged `userData.shared = true` so repeated trees, frost caps,
+// trunks, garlands, and glossy ornaments share GPU material state instead of allocating hundreds of duplicates!
+const sharedMatCache = new Map<string, THREE.MeshStandardMaterial>();
+function getSharedStdMat(
+  color: string,
+  roughness: number,
+  metalness = 0,
+  emissive = '#000000',
+  emissiveIntensity = 0
+): THREE.MeshStandardMaterial {
+  const key = `${color.toLowerCase()}|${roughness.toFixed(3)}|${metalness.toFixed(3)}|${emissive.toLowerCase()}|${emissiveIntensity.toFixed(3)}`;
+  let mat = sharedMatCache.get(key);
+  if (!mat) {
+    mat = new THREE.MeshStandardMaterial({
+      color,
+      roughness,
+      metalness,
+      emissive,
+      emissiveIntensity,
+    });
+    mat.userData.shared = true;
+    sharedMatCache.set(key, mat);
+  }
+  return mat;
+}
+
+/** Releases all cached static exterior materials on full teardown. */
+export function disposeSharedExteriorMaterials() {
+  sharedMatCache.forEach((m) => m.dispose());
+  sharedMatCache.clear();
+}
+
 /**
  * Tree Component Variant B: Slender Nordic Pine with vertical draping Diwali-style fairy strands,
  * frosted mid-boughs, champagne/silver/cranberry ornaments & glowing pearl finial!
@@ -116,7 +148,7 @@ function makeNordicPineTree(
   const g = new THREE.Group();
   const trunk = new THREE.Mesh(
     new THREE.CylinderGeometry(0.14 * scale, 0.22 * scale, 1.05 * scale, 8),
-    new THREE.MeshStandardMaterial({ color: '#473022', roughness: 0.92 })
+    getSharedStdMat('#473022', 0.92)
   );
   trunk.position.y = 0.52 * scale;
   trunk.castShadow = true;
@@ -130,7 +162,7 @@ function makeNordicPineTree(
     const height = (1.28 - t * 0.34) * scale;
     const cone = new THREE.Mesh(
       new THREE.ConeGeometry(radius, height, 12),
-      new THREE.MeshStandardMaterial({ color: greens[i % greens.length], roughness: 0.87 })
+      getSharedStdMat(greens[i % greens.length], 0.87)
     );
     cone.position.y = (1.02 + i * 0.6) * scale;
     cone.rotation.y = seed + i * 0.8;
@@ -141,7 +173,7 @@ function makeNordicPineTree(
     if (i >= 3) {
       const frost = new THREE.Mesh(
         new THREE.ConeGeometry(radius * 0.6, height * 0.38, 12),
-        new THREE.MeshStandardMaterial({ color: '#d0dced', roughness: 0.94 })
+        getSharedStdMat('#d0dced', 0.94)
       );
       frost.position.y = cone.position.y + height * 0.31;
       frost.rotation.y = cone.rotation.y;
@@ -161,17 +193,20 @@ function makeNordicPineTree(
       const r = (1.14 * (1 - frac * 0.76)) * scale;
       const col = palette[(s + k) % palette.length];
       const glow = k % 2 === 0;
-      const m = new THREE.MeshStandardMaterial({
-        color: col,
-        emissive: glow ? col : '#000000',
-        emissiveIntensity: glow ? 1.45 : 0,
-        roughness: 0.22,
-        metalness: glow ? 0.2 : 0.72,
-      });
+      const shouldTwinkle = glow && (s + k) % 2 === 0;
+      const m = shouldTwinkle
+        ? new THREE.MeshStandardMaterial({
+            color: col,
+            emissive: col,
+            emissiveIntensity: 1.45,
+            roughness: 0.22,
+            metalness: 0.2,
+          })
+        : getSharedStdMat(col, 0.22, glow ? 0.2 : 0.72, glow ? col : '#000000', glow ? 1.45 : 0);
       const b = new THREE.Mesh(orbGeo, m);
       b.position.set(Math.cos(angle) * r, y, Math.sin(angle) * r);
       g.add(b);
-      if (glow && (s + k) % 2 === 0) {
+      if (shouldTwinkle) {
         twinkles.push({
           material: m,
           phase: seed + s * 1.1 + k * 0.7,
@@ -219,7 +254,7 @@ function makePineTree(
   const g = new THREE.Group();
   const trunk = new THREE.Mesh(
     new THREE.CylinderGeometry(0.16 * scale, 0.24 * scale, 0.9 * scale, 8),
-    new THREE.MeshStandardMaterial({ color: '#4a3324', roughness: 0.92 })
+    getSharedStdMat('#4a3324', 0.92)
   );
   trunk.position.y = 0.45 * scale;
   trunk.castShadow = true;
@@ -234,10 +269,7 @@ function makePineTree(
     const height = (1.35 - t * 0.32) * scale;
     const cone = new THREE.Mesh(
       new THREE.ConeGeometry(radius, height, 14),
-      new THREE.MeshStandardMaterial({
-        color: foliageColors[i % foliageColors.length],
-        roughness: 0.86,
-      })
+      getSharedStdMat(foliageColors[i % foliageColors.length], 0.86)
     );
     cone.position.y = (0.98 + i * 0.66) * scale;
     cone.rotation.y = seed + i * 0.55;
@@ -248,7 +280,7 @@ function makePineTree(
     if (i >= 2 || snowHeavy) {
       const cap = new THREE.Mesh(
         new THREE.ConeGeometry(radius * 0.64, height * 0.4, 14),
-        new THREE.MeshStandardMaterial({ color: '#ccd9ea', roughness: 0.94 })
+        getSharedStdMat('#ccd9ea', 0.94)
       );
       cap.position.y = cone.position.y + height * 0.31;
       cap.rotation.y = cone.rotation.y;
@@ -271,16 +303,10 @@ function makePineTree(
     }
     const curve = new THREE.CatmullRomCurve3(garlandPts);
     const garlandGeo = new THREE.TubeGeometry(curve, 44, 0.028 * Math.min(scale, 1.3), 5, false);
-    const garlandMat = new THREE.MeshStandardMaterial({
-      color: '#e6c36e',
-      emissive: '#a67a2c',
-      emissiveIntensity: 0.32,
-      roughness: 0.28,
-      metalness: 0.75,
-    });
+    const garlandMat = getSharedStdMat('#e6c36e', 0.28, 0.75, '#a67a2c', 0.32);
     g.add(new THREE.Mesh(garlandGeo, garlandMat));
 
-    // Rich colorful glossy ornaments + warm fairy lights
+    // Rich colorful glossy ornaments + warm fairy lights (static ornaments share cached materials!)
     const ornamentPalette = ['#ffd57e', '#e04f4a', '#48a178', '#f5e4be', '#ff9d54'];
     const ornamentCount = Math.max(18, Math.floor(22 * scale));
     const bulbGeo = new THREE.SphereGeometry(0.068 * Math.min(scale, 1.35), 9, 9);
@@ -291,13 +317,15 @@ function makePineTree(
       const angle = i * 2.399 + seed;
       const color = ornamentPalette[i % ornamentPalette.length];
       const isGlowing = i % 2 === 0;
-      const mat = new THREE.MeshStandardMaterial({
-        color,
-        emissive: isGlowing ? color : '#000000',
-        emissiveIntensity: isGlowing ? 1.5 : 0,
-        roughness: isGlowing ? 0.22 : 0.16,
-        metalness: isGlowing ? 0.3 : 0.75,
-      });
+      const mat = isGlowing
+        ? new THREE.MeshStandardMaterial({
+            color,
+            emissive: color,
+            emissiveIntensity: 1.5,
+            roughness: 0.22,
+            metalness: 0.3,
+          })
+        : getSharedStdMat(color, 0.16, 0.75);
       const bulb = new THREE.Mesh(bulbGeo, mat);
       bulb.position.set(Math.cos(angle) * r, y, Math.sin(angle) * r);
       g.add(bulb);
@@ -2515,10 +2543,12 @@ export function buildExteriorWorld(tex: TextureBundle): ExteriorWorld {
 
   // ---- Build Residential Houses + 5 Dedicated Commercial Storefronts ----
   const shopIds = new Set(['h_sw', 'h_se', 'h_w1', 'h_e2', 'h_w2']);
+  const storefrontLods: Array<{ group: THREE.Group; x: number; z: number }> = [];
   HOUSES.forEach((house, idx) => {
     if (shopIds.has(house.id)) {
       const store = buildStorefront(house);
       scene.add(store.group);
+      storefrontLods.push({ group: store.detailGroup, x: house.x, z: house.z });
       const doorNeighbor = createNeighborActor(NEIGHBOR_PALETTES[idx % NEIGHBOR_PALETTES.length]);
       doorNeighbor.group.position.set(0, 0.32, house.depth / 2 - 0.15);
       doorNeighbor.group.visible = false;
@@ -2784,6 +2814,16 @@ export function buildExteriorWorld(tex: TextureBundle): ExteriorWorld {
         st.group.rotation.z = Math.sin(time * 0.7 + st.phase) * st.amp;
       }
 
+      // Storefront interior distance LOD (44m radius — skips hidden display overdraw far across the city)
+      if (playerPos) {
+        const lodDistSq = 44 * 44;
+        for (let i = 0; i < storefrontLods.length; i++) {
+          const s = storefrontLods[i];
+          const dx = playerPos.x - s.x;
+          const dz = playerPos.z - s.z;
+          s.group.visible = dx * dx + dz * dz < lodDistSq;
+        }
+      }
       // Organic proximity door pop-out: homeowner opens door naturally when you walk close, waves & goes back!
       if (playerPos) {
         for (const ag of autoGreets) {

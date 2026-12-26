@@ -189,6 +189,7 @@ export interface CityExpansionResult {
   colliders: ColliderBox[];
   circleColliders: CircleCollider[];
   update: (time: number) => void;
+  dispose: () => void;
 }
 
 export function buildCityExpansion(scene: THREE.Scene, tex?: TextureBundle): CityExpansionResult {
@@ -197,6 +198,7 @@ export function buildCityExpansion(scene: THREE.Scene, tex?: TextureBundle): Cit
   scene.add(group);
   const colliders: ColliderBox[] = [];
   const circleColliders: CircleCollider[] = [];
+  const ownedTextures: THREE.Texture[] = [];
 
   // Shared textured asphalt matching the exact straight-road material & tone!
   const matchedRoadMat = tex
@@ -207,6 +209,7 @@ export function buildCityExpansion(scene: THREE.Scene, tex?: TextureBundle): Cit
         const r = tex.asphaltRoughness.clone();
         r.needsUpdate = true;
         r.repeat.set(3.2, 3.2);
+        ownedTextures.push(m, r);
         return new THREE.MeshStandardMaterial({ map: m, roughnessMap: r, roughness: 0.84, metalness: 0.06 });
       })()
     : new THREE.MeshStandardMaterial({ color: '#272c3d', roughness: 0.84, metalness: 0.06 });
@@ -570,6 +573,7 @@ export function buildCityExpansion(scene: THREE.Scene, tex?: TextureBundle): Cit
   const mallH = 12.6;
 
   const mallFacade = createFacadeMaps(31415, '#2b2452', 7, 4);
+  ownedTextures.push(mallFacade.map, mallFacade.emissiveMap);
   const mallSideMat = new THREE.MeshStandardMaterial({
     map: mallFacade.map,
     emissive: '#ffffff',
@@ -657,6 +661,7 @@ export function buildCityExpansion(scene: THREE.Scene, tex?: TextureBundle): Cit
   }
 
   const mallSignTex = createNeonSignMap('HOLIDAY MALL', '#24143a', '#f06aab', '#ffe49e');
+  ownedTextures.push(mallSignTex);
   const mallSignMat = new THREE.MeshStandardMaterial({
     map: mallSignTex,
     emissive: '#ffffff',
@@ -826,6 +831,9 @@ export function buildCityExpansion(scene: THREE.Scene, tex?: TextureBundle): Cit
   const tallColors = ['#1f1d3e', '#241f46', '#1b2042', '#2b2048'];
   const midFacades = midColors.map((c, i) => createFacadeMaps(700 + i * 29, c, 4, 8));
   const tallFacades = tallColors.map((c, i) => createFacadeMaps(900 + i * 37, c, 5, 14));
+  for (const f of [...midFacades, ...tallFacades]) {
+    ownedTextures.push(f.map, f.emissiveMap);
+  }
   const rooftopMat = new THREE.MeshStandardMaterial({ color: '#191730', roughness: 0.88 });
   const beaconMats = [
     new THREE.MeshBasicMaterial({ color: '#f06aab' }),
@@ -927,6 +935,10 @@ export function buildCityExpansion(scene: THREE.Scene, tex?: TextureBundle): Cit
     circleColliders,
     update: (time: number) => {
       riverMat.uniforms.uTime.value = time;
+    },
+    dispose: () => {
+      for (const t of ownedTextures) t.dispose();
+      ownedTextures.length = 0;
     },
   };
 }

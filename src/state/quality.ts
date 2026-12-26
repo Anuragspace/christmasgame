@@ -46,9 +46,18 @@ export const QUALITY_PRESETS: Record<QualityPreset, QualityConfig> = {
 
 export const QUALITY_ORDER: QualityPreset[] = ['low', 'medium', 'high', 'ultra'];
 
+export function readSavedQuality(): QualityPreset | null {
+  try {
+    const saved = window.localStorage?.getItem('fys_quality') as QualityPreset | null;
+    return saved && saved in QUALITY_PRESETS ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
 export function detectDefaultQuality(): QualityPreset {
-  const saved = window.localStorage?.getItem('fys_quality') as QualityPreset | null;
-  if (saved && saved in QUALITY_PRESETS) return saved;
+  const saved = readSavedQuality();
+  if (saved) return saved;
   const isTouchSmall = window.innerWidth <= 820 || window.matchMedia('(pointer: coarse)').matches;
   const cores = navigator.hardwareConcurrency || 4;
   if (isTouchSmall || cores <= 2) return 'medium';
@@ -57,9 +66,11 @@ export function detectDefaultQuality(): QualityPreset {
 }
 
 /**
- * Lightweight rolling frame-time monitor with hysteresis:
+ * Lightweight rolling frame-interval monitor with hysteresis:
+ * - Uses RAF delta (CPU + GPU + scheduling combined, not isolated GPU time)
+ * - Intentionally performs a one-way automatic fallback (never steps back up)
  * - Ignores warmup frames (first 60 frames) and tab-switch delta spikes
- * - Recommends stepping down ONE preset only when smoothed frame time stays
+ * - Steps down ONE preset only when smoothed frame interval stays
  *   above 28 ms (~35 FPS) continuously for 4.0 seconds
  * - Enforces a cooldown so quality never oscillates/thrashes
  */

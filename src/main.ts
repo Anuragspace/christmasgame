@@ -24,8 +24,10 @@ import {
   QualityPreset,
   createFrameMonitor,
   detectDefaultQuality,
+  readSavedQuality,
   updateFrameMonitor,
 } from './state/quality';
+import { disposeObject3D } from './utils/dispose';
 import { createCarPhysicsState, stepCarPhysics } from './systems/vehiclePhysics';
 import { CarRig } from './world/buildExterior';
 import {
@@ -134,6 +136,7 @@ composer.addPass(outputPass);
 
 // Handle WebGL context loss / restore gracefully
 let contextLost = false;
+let disposed = false;
 const lostOverlay = document.createElement('div');
 lostOverlay.className = 'context-lost';
 lostOverlay.style.display = 'none';
@@ -141,7 +144,7 @@ lostOverlay.textContent = 'Graphics context paused. Restoring your holiday walk.
 document.body.appendChild(lostOverlay);
 let rafId: number | null = null;
 function scheduleTick() {
-  if (rafId !== null || contextLost || tabHidden) return;
+  if (rafId !== null || contextLost || tabHidden || disposed) return;
   rafId = requestAnimationFrame(tick);
 }
 function stopTick() {
@@ -158,8 +161,11 @@ canvas.addEventListener('webglcontextlost', (e) => {
   lostOverlay.style.display = 'flex';
 });
 canvas.addEventListener('webglcontextrestored', () => {
+  if (disposed) return;
   contextLost = false;
   lostOverlay.style.display = 'none';
+  applyQuality(currentQuality, false);
+  renderer.shadowMap.needsUpdate = true;
   clock.getDelta();
   scheduleTick();
 });
@@ -343,12 +349,12 @@ function canCarOccupy(x: number, z: number, ignoreIdx: number, yaw = 0): boolean
       return false;
     }
   }
-  const minDistSq = (0.0 + r * 0.72);
+  const carClearance = r * 0.72;
   const ccList = exterior.circleColliders;
   for (let i = 0; i < ccList.length; i++) {
     const cc = ccList[i];
     if (cc.tag === 'parked_bike') continue;
-    const hitR = cc.radius + minDistSq;
+    const hitR = cc.radius + carClearance;
     const hitRSq = hitR * hitR;
     const d1x = x1 - cc.x;
     const d1z = z1 - cc.z;
@@ -356,6 +362,29 @@ function canCarOccupy(x: number, z: number, ignoreIdx: number, yaw = 0): boolean
     const d2x = x2 - cc.x;
     const d2z = z2 - cc.z;
     if (d2x * d2x + d2z * d2z < hitRSq) return false;
+  }
+  return true;
+}
+
+function canBikeOccupy(x: number, z: number, ignoreIdx = -1): boolean {
+  const r = 0.62;
+  if (Math.abs(x) > WORLD_HALF_EXTENT - 2 || Math.abs(z) > WORLD_HALF_EXTENT - 2) return false;
+  const cList = exterior.colliders;
+  for (let i = 0; i < cList.length; i++) {
+    if (i === ignoreIdx) continue;
+    const b = cList[i];
+    if (x + r > b.minX && x - r < b.maxX && z + r > b.minZ && z - r < b.maxZ) {
+      return false;
+    }
+  }
+  const ccList = exterior.circleColliders;
+  for (let i = 0; i < ccList.length; i++) {
+    const cc = ccList[i];
+    if (cc.tag === 'parked_bike') continue;
+    const hitR = cc.radius + r * 0.85;
+    const dx = x - cc.x;
+    const dz = z - cc.z;
+    if (dx * dx + dz * dz < hitR * hitR) return false;
   }
   return true;
 }
@@ -940,12 +969,7 @@ canvas.addEventListener(
   { passive: false }
 );
 
-let hasSavedQuality = false;
-try {
-  hasSavedQuality = Boolean(window.localStorage.getItem('fys_quality'));
-} catch {
-  // ignore storage errors
-}
+const hasSavedQuality = readSavedQuality() !== null;
 const frameMonitor = createFrameMonitor(hasSavedQuality);
 let currentQuality: QualityPreset = detectDefaultQuality();
 function applyQuality(preset: QualityPreset, persist = true) {
@@ -975,13 +999,47 @@ window.addEventListener('blur', () => {
   isDragging = false;
 });
 
-window.addEventListener('pagehide', () => {
+function disposeAllResources() {
+  if (disposed) return;
+  disposed = true;
   stopTick();
   clearPendingKnock();
   exteriorParticles.dispose();
   interiorEmbers.dispose();
+  audio.dispose();
+  exterior.dispose();
+  disposeObject3D(exterior.scene);
+  disposeObject3D(interior.scene);
+  disposeObject3D(playerHome.scene);
   disposeSharedExteriorMaterials();
   disposeSharedCityMaterials();
+  textures.dispose();
+  bloomPass.dispose();
+  composer.dispose();
+  renderer.dispose();
+}
+
+window.addEventListener('pagehide', (e) => {
+  stopTick();
+  clearPendingKnock();
+  keys.clear();
+  isDragging = false;
+  // Preserve GPU/audio resources when the browser stores this page in BFCache.
+  if (!e.persisted) {
+    disposeAllResources();
+  }
+});
+
+window.addEventListener('pageshow', (e) => {
+  if (disposed) return;
+  keys.clear();
+  isDragging = false;
+  tabHidden = document.hidden;
+  if (e.persisted) {
+    renderer.shadowMap.needsUpdate = true;
+  }
+  clock.getDelta();
+  scheduleTick();
 });
 
 window.addEventListener('resize', () => {
@@ -1380,9 +1438,21 @@ function tick() {
     if (bike.group.visible && !bike.isMounted && (Math.abs(bikeVel.vx) > 0.05 || Math.abs(bikeVel.vz) > 0.05)) {
       const bx = bike.position.x + bikeVel.vx * dt;
       const bz = bike.position.z + bikeVel.vz * dt;
-      if (Math.abs(bx) < WORLD_HALF_EXTENT - 2 && Math.abs(bz) < WORLD_HALF_EXTENT - 2) {
+      const ignoreCar = activeCarRig ? activeCarRig.colliderIndex : -1;
+      if (canBikeOccupy(bx, bz, ignoreCar)) {
         bike.placeAt(bx, bz, bike.group.rotation.y);
         bike.group.position.y = getExteriorGroundHeight(bx, bz);
+      } else if (canBikeOccupy(bx, bike.position.z, ignoreCar)) {
+        bike.placeAt(bx, bike.position.z, bike.group.rotation.y);
+        bike.group.position.y = getExteriorGroundHeight(bx, bike.position.z);
+        bikeVel.vz *= -0.25;
+      } else if (canBikeOccupy(bike.position.x, bz, ignoreCar)) {
+        bike.placeAt(bike.position.x, bz, bike.group.rotation.y);
+        bike.group.position.y = getExteriorGroundHeight(bike.position.x, bz);
+        bikeVel.vx *= -0.25;
+      } else {
+        bikeVel.vx *= -0.25;
+        bikeVel.vz *= -0.25;
       }
       const bdamp = Math.exp(-4.5 * dt);
       bikeVel.vx *= bdamp;

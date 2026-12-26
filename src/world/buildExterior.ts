@@ -84,6 +84,7 @@ export interface ExteriorWorld {
   triggerHouseDoorGreeting: (houseId: string, holdSeconds?: number) => HouseDoorRig | null;
   resetDynamicNeighbors: () => void;
   update: (time: number, dt?: number, playerPos?: THREE.Vector3, onAmbientGreet?: (msg: string) => void) => void;
+  dispose: () => void;
 }
 
 function addBoxCollider(
@@ -2544,11 +2545,13 @@ export function buildExteriorWorld(tex: TextureBundle): ExteriorWorld {
   // ---- Build Residential Houses + 5 Dedicated Commercial Storefronts ----
   const shopIds = new Set(['h_sw', 'h_se', 'h_w1', 'h_e2', 'h_w2']);
   const storefrontLods: Array<{ group: THREE.Group; x: number; z: number }> = [];
+  const storefrontTextures: THREE.Texture[] = [];
   HOUSES.forEach((house, idx) => {
     if (shopIds.has(house.id)) {
       const store = buildStorefront(house);
       scene.add(store.group);
       storefrontLods.push({ group: store.detailGroup, x: house.x, z: house.z });
+      storefrontTextures.push(...store.ownedTextures);
       const doorNeighbor = createNeighborActor(NEIGHBOR_PALETTES[idx % NEIGHBOR_PALETTES.length]);
       doorNeighbor.group.position.set(0, 0.32, house.depth / 2 - 0.15);
       doorNeighbor.group.visible = false;
@@ -2814,14 +2817,18 @@ export function buildExteriorWorld(tex: TextureBundle): ExteriorWorld {
         st.group.rotation.z = Math.sin(time * 0.7 + st.phase) * st.amp;
       }
 
-      // Storefront interior distance LOD (44m radius — skips hidden display overdraw far across the city)
+      // Storefront detailed-display LOD with hysteresis (enter < 42m, exit > 48m)
+      // Keeps interior shell and point lights static to avoid shader recompiles on boundary crossings.
       if (playerPos) {
-        const lodDistSq = 44 * 44;
+        const enterSq = 42 * 42;
+        const exitSq = 48 * 48;
         for (let i = 0; i < storefrontLods.length; i++) {
           const s = storefrontLods[i];
           const dx = playerPos.x - s.x;
           const dz = playerPos.z - s.z;
-          s.group.visible = dx * dx + dz * dz < lodDistSq;
+          const distSq = dx * dx + dz * dz;
+          if (s.group.visible && distSq > exitSq) s.group.visible = false;
+          else if (!s.group.visible && distSq < enterSq) s.group.visible = true;
         }
       }
       // Organic proximity door pop-out: homeowner opens door naturally when you walk close, waves & goes back!
@@ -2874,6 +2881,11 @@ export function buildExteriorWorld(tex: TextureBundle): ExteriorWorld {
           rig.neighbor.setWave(rig.openAmt > 0.45, time);
         }
       }
+    },
+    dispose: () => {
+      cityExpansion.dispose();
+      for (const t of storefrontTextures) t.dispose();
+      storefrontTextures.length = 0;
     },
   };
 }

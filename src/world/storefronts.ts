@@ -57,7 +57,9 @@ export interface StorefrontBuildResult {
   group: THREE.Group;
   doorHinge: THREE.Group;
   interiorGlow: THREE.Mesh;
+  /** Detailed interior display props toggled by distance hysteresis (keeps lights/shell static). */
   detailGroup: THREE.Group;
+  ownedTextures: THREE.Texture[];
 }
 
 /**
@@ -559,5 +561,5 @@ export function buildStorefront(house: HouseDef): StorefrontBuildResult {
     g.add(lBox);
   }
 
-  return { group: g, doorHinge, interiorGlow, detailGroup };
+  return { group: g, doorHinge, interiorGlow, detailGroup, ownedTextures: [awningTex, signTex] };
 }
